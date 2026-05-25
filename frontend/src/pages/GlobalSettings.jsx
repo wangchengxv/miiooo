@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import ScriptPage from './ScriptPage';
-import { apiUpdateProject } from '../api/project';
+import { apiGetProjectOverview, apiUpdateProject } from '../api/project';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -326,8 +326,7 @@ function CoverUpload({ coverUrl, onUpload }) {
   const handleChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    onUpload(url);
+    onUpload(file);
     e.target.value = '';
   };
 
@@ -452,12 +451,132 @@ function ProjectNameHeading({ value, onChange }) {
 
 // ── Main ───────────────────────────────────────────────────────────────────
 
-export default function GlobalSettings({ projectName = '这里是项目名称', projectId, onBack, activeStep, onStepChange, onGoToSubject, onEpisodesChange, chars = [], scenes = [], props = [], episodes = [], scriptPhase, onScriptPhaseChange, scriptHasStarted, onScriptHasStartedChange, scriptContent, onScriptContentChange, scriptDraftContent, onScriptDraftContentChange, scriptStreamingIndex, onScriptStreamingIndexChange, episodeStatuses = {} }) {
-  const [name, setName] = useState(projectName);
-  const [description, setDescription] = useState('');
-  const [coverUrl, setCoverUrl] = useState('');
-  // TODO: 字段变化时调用 apiUpdateProject(projectId, { name, description, coverUrl })
-  // 建议用 useEffect + debounce 实现自动保存
+const OVERVIEW_STATUS_TO_PAGE_STATUS = {
+  no_storyboard: 'pending',
+  no_image: 'pending',
+  in_progress: 'pending',
+  images_ready: 'pending',
+  videos_ready: 'generated',
+}
+
+export default function GlobalSettings({ projectName = '这里是项目名称', projectId, project, onBack, onProjectChange, activeStep, onStepChange, onGoToSubject, onEpisodesChange, chars = [], scenes = [], props = [], episodes = [], selectedEpisodeId, onSelectedEpisodeIdChange, scriptPhase, onScriptPhaseChange, scriptHasStarted, onScriptHasStartedChange, scriptStreamingIndex, onScriptStreamingIndexChange, episodeStatuses = {} }) {
+  const [name, setName] = useState(project?.name || projectName);
+  const [description, setDescription] = useState(project?.desc || '');
+  const [coverUrl, setCoverUrl] = useState(project?.coverUrl || project?.cover || '');
+  const [pendingCoverFile, setPendingCoverFile] = useState(null);
+  const [overview, setOverview] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const saveTimerRef = useRef(null);
+  const latestSavedRef = useRef({
+    name: project?.name || projectName,
+    description: project?.desc || '',
+    coverUrl: project?.coverUrl || project?.cover || '',
+  });
+
+  useEffect(() => {
+    const nextName = project?.name || projectName
+    const nextDescription = project?.desc || ''
+    const nextCoverUrl = project?.coverUrl || project?.cover || ''
+
+    setName(nextName)
+    setDescription(nextDescription)
+    setCoverUrl(nextCoverUrl)
+    setPendingCoverFile(null)
+    latestSavedRef.current = {
+      name: nextName,
+      description: nextDescription,
+      coverUrl: nextCoverUrl,
+    }
+  }, [project?.id, project?.name, project?.desc, project?.coverUrl, project?.cover, projectName])
+
+  useEffect(() => {
+    if (!projectId) return undefined
+
+    let cancelled = false
+    apiGetProjectOverview(projectId)
+      .then((data) => {
+        if (!cancelled) {
+          setOverview(data)
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error('加载项目概况失败', error)
+          setOverview(null)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [projectId])
+
+  useEffect(() => {
+    if (!projectId) return undefined
+
+    const nextPayload = {
+      name: name.trim(),
+      description,
+      coverUrl,
+      coverFile: pendingCoverFile,
+    }
+
+    const prevPayload = latestSavedRef.current
+    if (
+      nextPayload.name === prevPayload.name &&
+      nextPayload.description === prevPayload.description &&
+      nextPayload.coverUrl === prevPayload.coverUrl
+    ) {
+      return undefined
+    }
+
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+
+    saveTimerRef.current = window.setTimeout(async () => {
+      try {
+        setSaving(true)
+        const updatedProject = await apiUpdateProject(projectId, nextPayload)
+        setPendingCoverFile(null)
+        latestSavedRef.current = {
+          name: updatedProject.name || '',
+          description: updatedProject.desc || '',
+          coverUrl: updatedProject.coverUrl || '',
+        }
+        onProjectChange?.(updatedProject)
+      } catch (error) {
+        console.error('自动保存项目信息失败', error)
+      } finally {
+        setSaving(false)
+      }
+    }, 500)
+
+    return () => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current)
+      }
+    }
+  }, [projectId, name, description, coverUrl, pendingCoverFile, onProjectChange])
+
+  const assetCounts = overview?.assetCounts || {}
+  const characterCount = chars.length || assetCounts.character || 0
+  const sceneCount = scenes.length || assetCounts.scene || 0
+  const propCount = props.length || assetCounts.prop || 0
+  const overviewEpisodes = overview?.episodeProgress || []
+  const displayEpisodes = episodes.length ? episodes : overviewEpisodes
+  const mergedEpisodeStatuses = useMemo(() => {
+    if (episodes.length) return episodeStatuses
+
+    const nextStatuses = {}
+    overviewEpisodes.forEach((episode, index) => {
+      nextStatuses[index] = OVERVIEW_STATUS_TO_PAGE_STATUS[episode.status] || 'pending'
+    })
+    return nextStatuses
+  }, [episodes.length, episodeStatuses, overviewEpisodes])
+
+  const ratioLabel = project?.ratio || project?.aspectRatio || '16:9'
+  const styleLabel = project?.styleLabel || project?.style || project?.visualStyle || '未设置'
 
   if (activeStep === 'script') {
     return (
@@ -473,16 +592,16 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
         }}
       >
         <ScriptPage
+          projectId={projectId}
           onGoToSubject={onGoToSubject}
+          episodes={episodes}
           onEpisodesChange={onEpisodesChange}
+          selectedEpisodeId={selectedEpisodeId}
+          onSelectedEpisodeIdChange={onSelectedEpisodeIdChange}
           phase={scriptPhase}
           onPhaseChange={onScriptPhaseChange}
           hasStarted={scriptHasStarted}
           onHasStartedChange={onScriptHasStartedChange}
-          scriptContent={scriptContent}
-          onScriptContentChange={onScriptContentChange}
-          draftContent={scriptDraftContent}
-          onDraftContentChange={onScriptDraftContentChange}
           streamingIndex={scriptStreamingIndex}
           onStreamingIndexChange={onScriptStreamingIndexChange}
         />
@@ -524,6 +643,9 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
             </svg>
             <ProjectNameHeading value={name} onChange={setName} />
           </div>
+          <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: saving ? '#2DC3E1' : '#FFFFFF66' }}>
+            {saving ? '正在保存...' : '自动保存'}
+          </span>
         </div>
 
         {/* Asset overview */}
@@ -531,9 +653,9 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
           <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '16px', lineHeight: '20px', color: '#FFFFFF' }}>资产概况</span>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '20px', alignSelf: 'stretch' }}>
             {[
-              { label: '角色', tab: 'char', count: chars.length, items: chars },
-              { label: '场景', tab: 'scene', count: scenes.length, items: scenes },
-              { label: '道具', tab: 'prop', count: props.length, items: props },
+              { label: '角色', tab: 'char', count: characterCount, items: chars },
+              { label: '场景', tab: 'scene', count: sceneCount, items: scenes },
+              { label: '道具', tab: 'prop', count: propCount, items: props },
             ].map(({ label, tab, count, items }) => (
               <StatCard
                 key={label}
@@ -543,7 +665,7 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
                 onClick={tab ? () => onGoToSubject?.(tab) : undefined}
               />
             ))}
-            <EpisodeGrid episodes={episodes} statuses={episodeStatuses} />
+            <EpisodeGrid episodes={displayEpisodes} statuses={mergedEpisodeStatuses} />
           </div>
         </div>
 
@@ -565,17 +687,23 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                      <div style={{ borderRadius: '9999px', flexShrink: 0, background: '#2DC3E133', border: '1px solid #FFFFFF1A', outline: '1px solid #00000080', width: '16px', height: '16px' }} />
-                      <div style={{ borderRadius: '9999px', position: 'absolute', left: '50%', top: '50%', background: '#0A0A0A', width: '6px', height: '6px', translate: '-50% -50%' }} />
+                      <div style={{ borderRadius: '9999px', flexShrink: 0, background: ratioLabel === '16:9' ? '#2DC3E133' : '#090909', border: '1px solid #FFFFFF1A', outline: '1px solid #00000080', width: '16px', height: '16px' }} />
+                      {ratioLabel === '16:9' && (
+                        <div style={{ borderRadius: '9999px', position: 'absolute', left: '50%', top: '50%', background: '#0A0A0A', width: '6px', height: '6px', translate: '-50% -50%' }} />
+                      )}
                     </div>
-                    <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>16:9</span>
+                    <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: ratioLabel === '16:9' ? '#FFFFFF' : '#FFFFFF66' }}>16:9</span>
                     <div style={{ marginLeft: 'auto', width: '28px', height: '18px', borderRadius: '3px', flexShrink: 0, borderWidth: '1.5px', borderStyle: 'solid', borderColor: '#FFFFFF33' }} />
                   </div>
                 </div>
                 {/* 9:16 unselected */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <div style={{ borderRadius: '9999px', flexShrink: 0, background: '#090909', border: '1px solid transparent', outline: '1px solid #00000080', width: '16px', height: '16px' }} />
-                  <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF66' }}>9:16</span>
+                  <div style={{ borderRadius: '9999px', flexShrink: 0, background: ratioLabel === '9:16' ? '#2DC3E133' : '#090909', border: '1px solid transparent', outline: '1px solid #00000080', width: '16px', height: '16px', position: 'relative' }}>
+                    {ratioLabel === '9:16' && (
+                      <div style={{ borderRadius: '9999px', position: 'absolute', left: '50%', top: '50%', background: '#0A0A0A', width: '6px', height: '6px', translate: '-50% -50%' }} />
+                    )}
+                  </div>
+                  <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: ratioLabel === '9:16' ? '#FFFFFF' : '#FFFFFF66' }}>9:16</span>
                   <div style={{ marginLeft: 'auto', width: '18px', height: '28px', borderRadius: '3px', flexShrink: 0, borderWidth: '1.5px', borderStyle: 'solid', borderColor: '#FFFFFF33' }} />
                 </div>
               </div>
@@ -605,7 +733,7 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
                         backgroundImage: 'linear-gradient(in oklab 180deg, oklab(0% 0 0 / 0%) 0%, oklab(0% 0 0 / 60%) 100%)',
                       }}
                     >
-                      <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>写实</span>
+                      <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '16px', color: '#FFFFFF' }}>{styleLabel}</span>
                     </div>
                   </div>
                 </div>
@@ -614,7 +742,14 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
             {/* 项目封面 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
               <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF99' }}>项目封面</span>
-              <CoverUpload coverUrl={coverUrl} onUpload={setCoverUrl} />
+              <CoverUpload
+                coverUrl={coverUrl}
+                onUpload={(file) => {
+                  const previewUrl = URL.createObjectURL(file)
+                  setPendingCoverFile(file)
+                  setCoverUrl(previewUrl)
+                }}
+              />
             </div>
           </div>
         </div>

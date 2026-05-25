@@ -1,0 +1,287 @@
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models.user import User
+from app.models.project import Project
+from app.models.storyboard import Storyboard
+from app.models.video_clip import VideoClip
+from app.models.asset import Asset
+from app.services.media_storage import persist_remote_file
+from app.services.model_capabilities import (
+    infer_video_reference_mode,
+    resolve_optional_model_toggle,
+    resolve_user_model,
+    validate_video_request,
+)
+from app.services.video_gen import video_gen_service
+from app.services.user_api_key import get_user_api_key
+from app.services.visual_styles import resolve_visual_style_text
+
+router = APIRouter()
+
+
+class VideoClipResponse(BaseModel):
+    id: str
+    project_id: str | None
+    storyboard_id: str | None
+    video_url: str
+    duration: float
+    model: str | None
+    prompt: str | None
+    created_at: str
+
+
+class GenerateVideoRequest(BaseModel):
+    storyboard_id: str
+    model: str = "video-gen-1"
+    duration: float = 5.0
+    first_frame_url: str | None = None
+    last_frame_url: str | None = None
+    reference_video_url: str | None = None
+    reference_audio_url: str | None = None
+    ratio: str | None = None
+    generate_audio: bool | None = None
+    watermark: bool | None = None
+
+
+@router.get("", response_model=list[VideoClipResponse])
+async def list_video_clips(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(VideoClip).where(VideoClip.project_id == UUID(project_id), VideoClip.user_id == user.id)
+    query = query.order_by(VideoClip.created_at.desc())
+    result = await db.execute(query)
+    return [
+        VideoClipResponse(
+            id=str(v.id), project_id=str(v.project_id) if v.project_id else None,
+            storyboard_id=str(v.storyboard_id) if v.storyboard_id else None,
+            video_url=v.video_url, duration=v.duration,
+            model=v.model, prompt=v.prompt, created_at=v.created_at.isoformat(),
+        )
+        for v in result.scalars().all()
+    ]
+
+
+@router.post("", response_model=VideoClipResponse, status_code=201)
+async def generate_video(
+    project_id: str,
+    req: GenerateVideoRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Project).where(Project.id == UUID(project_id), Project.user_id == user.id))
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    # 获取分镜信息
+    sb_result = await db.execute(select(Storyboard).where(Storyboard.id == UUID(req.storyboard_id)))
+    sb = sb_result.scalar_one_or_none()
+    if not sb:
+        raise HTTPException(status_code=404, detail="分镜不存在")
+
+    prompt = sb.image_prompt or sb.content or ""
+    if not prompt:
+        raise HTTPException(status_code=400, detail="分镜无画面描述")
+
+    key_data = await get_user_api_key(user.id, db)
+    if not key_data:
+        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
+
+    api_key, base_url = key_data
+
+    model = await resolve_user_model(
+        db=db,
+        user_id=user.id,
+        category="video",
+        requested_model=req.model,
+        fallback_model=req.model,
+    )
+
+    visual_style = ""
+    project_obj = (await db.execute(select(Project).where(Project.id == UUID(project_id)))).scalar_one_or_none()
+    if project_obj:
+        visual_style = project_obj.visual_style or ""
+    resolved_visual_style = await resolve_visual_style_text(visual_style, user.id, db)
+
+    style_parts = []
+    if resolved_visual_style:
+        style_parts.append(resolved_visual_style)
+    style_parts.append("consistent character appearance")
+    style_parts.append("consistent scene environment and atmosphere")
+
+    if style_parts:
+        prompt = f"{prompt}, {', '.join(style_parts)}"
+
+    stored_gen_params = sb.gen_params or {}
+    first_frame_url = req.first_frame_url or sb.image_url
+    reference_video_url = req.reference_video_url or stored_gen_params.get("reference_video_url")
+    reference_audio_url = req.reference_audio_url or stored_gen_params.get("reference_audio_url")
+    ratio = req.ratio or stored_gen_params.get("ratio") or "16:9"
+    generate_audio = (
+        resolve_optional_model_toggle(
+            model_id=model,
+            category="video",
+            capability_key="supports_generate_audio_toggle",
+            requested_value=req.generate_audio,
+            stored_value=stored_gen_params.get("generate_audio"),
+        )
+    )
+    watermark = (
+        resolve_optional_model_toggle(
+            model_id=model,
+            category="video",
+            capability_key="supports_watermark_toggle",
+            requested_value=req.watermark,
+            stored_value=stored_gen_params.get("watermark"),
+        )
+    )
+    reference_mode = infer_video_reference_mode(
+        model,
+        first_frame_url=first_frame_url,
+        last_frame_url=req.last_frame_url,
+        reference_video_url=reference_video_url,
+        fallback_to_full_on_unsupported_first_frame=True,
+    )
+    validated = validate_video_request(
+        model=model,
+        ratio=ratio,
+        resolution=None,
+        duration=req.duration,
+        reference_mode=reference_mode,
+        first_frame_url=first_frame_url,
+        last_frame_url=req.last_frame_url,
+        reference_video_url=reference_video_url,
+        reference_audio_url=reference_audio_url,
+        generate_audio=generate_audio,
+        watermark=watermark,
+    )
+    effective_first_frame = first_frame_url if validated["reference_mode"] in {"first_frame", "video_ref"} else None
+    effective_last_frame = req.last_frame_url if validated["reference_mode"] == "video_ref" else None
+    ratio = validated["ratio"] or ratio
+
+    try:
+        video_result = await video_gen_service.generate(
+            prompt=prompt,
+            api_key=api_key,
+            base_url=base_url,
+            image_url=sb.image_url,
+            model=model,
+            duration=req.duration,
+            first_frame_url=effective_first_frame,
+            last_frame_url=effective_last_frame,
+            reference_video_url=reference_video_url,
+            reference_audio_url=reference_audio_url,
+            ratio=ratio,
+            generate_audio=generate_audio,
+            watermark=watermark,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"视频生成失败: {str(e)}")
+
+    if not video_result.get("url"):
+        raise HTTPException(status_code=502, detail="视频生成失败: 未返回视频地址")
+
+    video_url = video_result["url"]
+    if video_url.startswith(("http://", "https://")):
+        try:
+            video_url = await persist_remote_file(
+                video_url,
+                f"video-clips/{project_id}",
+                fallback_extension=".mp4",
+            )
+        except Exception:
+            video_url = video_result["url"]
+
+    thumbnail_url = video_result.get("thumbnail_url") or None
+    if thumbnail_url and thumbnail_url.startswith(("http://", "https://")):
+        try:
+            thumbnail_url = await persist_remote_file(
+                thumbnail_url,
+                f"video-clips/{project_id}/thumbnails",
+                fallback_extension=".png",
+            )
+        except Exception:
+            thumbnail_url = video_result.get("thumbnail_url") or None
+
+    sb.video_url = video_url
+    sb.gen_params = {
+        **stored_gen_params,
+        "reference_video_url": reference_video_url,
+        "reference_audio_url": reference_audio_url,
+        "ratio": ratio,
+        "generate_audio": generate_audio,
+        "watermark": watermark,
+        "video_model": model,
+        "video_duration": video_result["duration"],
+        "video_thumbnail_url": thumbnail_url,
+    }
+
+    clip = VideoClip(
+        user_id=user.id,
+        project_id=UUID(project_id),
+        storyboard_id=sb.id,
+        video_url=video_url,
+        duration=video_result["duration"],
+        model=model,
+        prompt=prompt,
+    )
+    db.add(clip)
+    await db.flush()
+
+    asset = Asset(
+        user_id=user.id,
+        project_id=UUID(project_id),
+        name=f"视频 - 分镜#{sb.shot_number}",
+        asset_type="video",
+        category="storyboard",
+        file_url=video_url,
+        thumbnail_url=thumbnail_url,
+        prompt=prompt,
+        model=model,
+        metadata_json={
+            "source": "video_clip",
+            "clip_id": str(clip.id),
+            "storyboard_id": str(sb.id),
+            "shot_number": sb.shot_number,
+            "duration": video_result["duration"],
+            "ratio": ratio,
+            "thumbnail_url": thumbnail_url,
+        },
+    )
+    db.add(asset)
+
+    await db.commit()
+    await db.refresh(clip)
+
+    return VideoClipResponse(
+        id=str(clip.id), project_id=str(clip.project_id) if clip.project_id else None,
+        storyboard_id=str(clip.storyboard_id) if clip.storyboard_id else None,
+        video_url=clip.video_url, duration=clip.duration,
+        model=clip.model, prompt=clip.prompt, created_at=clip.created_at.isoformat(),
+    )
+
+
+@router.delete("/{clip_id}")
+async def delete_video_clip(
+    project_id: str,
+    clip_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(VideoClip).where(VideoClip.id == UUID(clip_id), VideoClip.user_id == user.id)
+    )
+    clip = result.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="视频不存在")
+    await db.delete(clip)
+    await db.commit()
+    return {"message": "已删除"}

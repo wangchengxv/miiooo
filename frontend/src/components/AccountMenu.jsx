@@ -65,7 +65,7 @@ function InfoRow({ label, value }) {
   );
 }
 
-function AvatarTrigger({ size, onOpenProfile }) {
+function AvatarTrigger({ size, src, onOpenProfile }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
 
@@ -81,7 +81,7 @@ function AvatarTrigger({ size, onOpenProfile }) {
       onClick={(e) => { e.stopPropagation(); onOpenProfile(); }}
       title="编辑个人信息"
     >
-      <AvatarSvg size={size} />
+      <AvatarSvg size={size} src={src} />
       <div
         style={{
           position: 'absolute',
@@ -104,7 +104,19 @@ function AvatarTrigger({ size, onOpenProfile }) {
   );
 }
 
-function AvatarSvg({ size }) {
+function AvatarSvg({ size, src }) {
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt="头像"
+        width={size}
+        height={size}
+        style={{ borderRadius: 'calc(infinity * 1px)', width: size, height: size, objectFit: 'cover', display: 'block' }}
+      />
+    );
+  }
+
   return (
     <svg width={size} height={size} viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ borderRadius: 'calc(infinity * 1px)', display: 'block' }}>
       <rect width="28" height="28" rx="14" fill="#2DC3E1" />
@@ -118,15 +130,18 @@ function AvatarSvg({ size }) {
 }
 
 export default function AccountMenu({
-  userName = 'user-name',
-  userId = 'miioo_user',
-  phone = '未绑定',
-  wechat = '未绑定',
+  userName = '',
+  userId = '',
+  phone = '',
+  wechat = '',
+  avatarUrl = null,
   onLogout,
   onOpenProfile,
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
+  const normalizedUserName = userName.trim();
+  const displayName = normalizedUserName || phone || userId || '';
 
   useEffect(() => {
     if (!open) return;
@@ -146,10 +161,12 @@ export default function AccountMenu({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        <AvatarSvg size={28} />
-        <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '20px', color: '#fff' }}>
-          {userName}
-        </span>
+        <AvatarSvg size={28} src={avatarUrl} />
+        {displayName ? (
+          <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '20px', color: '#fff' }}>
+            {displayName}
+          </span>
+        ) : null}
         <svg
           width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"
           style={{ flexShrink: 0, transition: 'transform 0.15s', transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}
@@ -171,28 +188,35 @@ export default function AccountMenu({
           <div className="flex flex-col items-center pt-[16px] px-[12px] pb-[12px] gap-0">
             <AvatarTrigger
               size={40}
+              src={avatarUrl}
               onOpenProfile={() => { setOpen(false); onOpenProfile?.(); }}
             />
-            {/* User ID */}
-            <span
-              className="mt-[10px] w-full text-center truncate"
-              style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '16px', lineHeight: '20px', color: '#FFFFFF' }}
-            >
-              {userId}
-            </span>
+            {/* Primary account name */}
+            {displayName ? (
+              <span
+                className="mt-[10px] w-full text-center truncate"
+                style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '16px', lineHeight: '20px', color: '#FFFFFF' }}
+              >
+                {displayName}
+              </span>
+            ) : null}
             {/* Phone + WeChat */}
-            <div className="flex flex-col items-start w-full pt-[8px] gap-[2px]">
-              {/* Phone */}
-              <div className="flex items-center justify-between w-full mt-[6px] gap-[4px]">
-                <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF4D', flexShrink: 0 }}>手机号</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{phone}</span>
+            {(phone || wechat) ? (
+              <div className="flex flex-col items-start w-full pt-[8px] gap-[2px]">
+                {phone ? (
+                  <div className="flex items-center justify-between w-full mt-[6px] gap-[4px]">
+                    <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF4D', flexShrink: 0 }}>手机号</span>
+                    <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{phone}</span>
+                  </div>
+                ) : null}
+                {wechat ? (
+                  <div className="flex items-center justify-between w-full mt-[2px] gap-[4px]">
+                    <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF4D', flexShrink: 0 }}>微信</span>
+                    <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{wechat}</span>
+                  </div>
+                ) : null}
               </div>
-              {/* WeChat */}
-              <div className="flex items-center justify-between w-full mt-[2px] gap-[4px]">
-                <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF4D', flexShrink: 0 }}>微信</span>
-                <span className="truncate" style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '18px', color: '#FFFFFFCC' }}>{wechat}</span>
-              </div>
-            </div>
+            ) : null}
           </div>
 
           <Divider />

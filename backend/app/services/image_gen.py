@@ -1,0 +1,625 @@
+import asyncio
+import base64
+import binascii
+import mimetypes
+import time
+from pathlib import Path
+from urllib.parse import unquote_to_bytes
+
+import httpx
+
+from app.utils.onelink_base_url import get_onelink_openai_compat_base_url
+from app.services.media_storage import resolve_upload_path
+
+
+class ImageGenService:
+    def __init__(self):
+        pass
+
+    def _normalize_model(self, model: str) -> str:
+        normalized_model = (model or "").strip().lower()
+        vidu_aliases = {
+            "vidu-q2-turbo": "viduq2",
+            "viduq2-turbo": "viduq2",
+        }
+        return vidu_aliases.get(normalized_model, normalized_model)
+
+    def _doubao_generation_url(self, base_url: str) -> str:
+        return f"{base_url.rstrip('/')}/volc/api/v3/images/generations"
+
+    def _gemini_generation_url(self, base_url: str, model: str) -> str:
+        return f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
+
+    def _vidu_generation_url(self, base_url: str) -> str:
+        return f"{base_url.rstrip('/')}/vidu/ent/v2/reference2image"
+
+    def _is_doubao_image_model(self, model: str) -> bool:
+        return self._normalize_model(model).startswith("doubao-")
+
+    def _is_gemini_image_model(self, model: str) -> bool:
+        normalized_model = self._normalize_model(model)
+        return normalized_model.startswith("gemini-") and "image" in normalized_model
+
+    def _is_gpt_image_2_model(self, model: str) -> bool:
+        return self._normalize_model(model) == "gpt-image-2"
+
+    def _is_vidu_image_model(self, model: str) -> bool:
+        normalized_model = self._normalize_model(model)
+        return normalized_model.startswith("vidu") and not normalized_model.startswith("video-")
+
+    def _normalize_doubao_size(self, size: str) -> str:
+        size_map = {
+            "1024x1024": "1K",
+            "1792x1024": "2K",
+            "1024x1792": "2K",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        return size_map.get(size.lower(), size)
+
+    def _normalize_gemini_image_size(
+        self,
+        resolution: str | None,
+        size: str | None,
+    ) -> str | None:
+        resolution_map = {
+            "1k": "1K",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        size_map = {
+            "1024x1024": "1K",
+            "1536x1024": "2K",
+            "1024x1536": "2K",
+            "1792x1024": "2K",
+            "1024x1792": "2K",
+            "1k": "1K",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        normalized_resolution = (resolution or "").strip().lower()
+        if normalized_resolution:
+            return resolution_map.get(normalized_resolution, normalized_resolution.upper())
+
+        normalized_size = (size or "").strip().lower()
+        if not normalized_size:
+            return None
+        return size_map.get(normalized_size)
+
+    def _normalize_gpt_image_2_resolution(
+        self,
+        resolution: str | None,
+        size: str | None,
+    ) -> str | None:
+        resolution_map = {
+            "1k": "1K",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        normalized_resolution = (resolution or "").strip().lower()
+        if normalized_resolution:
+            return resolution_map.get(normalized_resolution, normalized_resolution.upper())
+
+        normalized_size = (size or "").strip().lower()
+        if normalized_size in resolution_map:
+            return resolution_map[normalized_size]
+        return None
+
+    def _normalize_gpt_image_2_size(
+        self,
+        aspect_ratio: str | None,
+        resolution: str | None,
+        size: str | None,
+    ) -> str | None:
+        normalized_size = (size or "").strip().lower()
+        if "x" in normalized_size:
+            return normalized_size
+
+        normalized_ratio = (aspect_ratio or "").strip().replace(" ", "")
+        normalized_resolution = self._normalize_gpt_image_2_resolution(resolution, size)
+        if not normalized_ratio or not normalized_resolution:
+            return None
+
+        size_map = {
+            ("1:1", "1K"): "1024x1024",
+            ("1:1", "2K"): "1024x1024",
+            ("2:3", "2K"): "1024x1536",
+            ("3:2", "2K"): "1536x1024",
+            ("9:16", "2K"): "1024x1792",
+            ("16:9", "2K"): "1792x1024",
+        }
+        return size_map.get((normalized_ratio, normalized_resolution))
+
+    def _normalize_vidu_aspect_ratio(
+        self,
+        aspect_ratio: str | None,
+        size: str | None,
+        *,
+        has_reference_images: bool,
+    ) -> str:
+        supported_ratios = {"16:9", "9:16", "1:1", "3:4", "4:3", "21:9", "2:3", "3:2", "auto"}
+        normalized_ratio = (aspect_ratio or "").strip().replace(" ", "")
+        if normalized_ratio in supported_ratios:
+            return normalized_ratio
+
+        size_ratio_map = {
+            "1024x1024": "1:1",
+            "1792x1024": "16:9",
+            "1024x1792": "9:16",
+            "1536x1024": "3:2",
+            "1024x1536": "2:3",
+            "1k": "1:1",
+            "2k": "16:9",
+            "4k": "16:9",
+            "1080p": "16:9",
+        }
+        normalized_size = (size or "").strip().lower()
+        inferred_ratio = size_ratio_map.get(normalized_size)
+        if inferred_ratio:
+            return inferred_ratio
+
+        return "auto" if has_reference_images else "16:9"
+
+    def _normalize_vidu_resolution(
+        self,
+        resolution: str | None,
+        size: str | None,
+    ) -> str:
+        resolution_map = {
+            "1080p": "1080p",
+            "1k": "1080p",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        normalized_resolution = (resolution or "").strip().lower()
+        if normalized_resolution in resolution_map:
+            return resolution_map[normalized_resolution]
+
+        size_map = {
+            "1024x1024": "1080p",
+            "1792x1024": "2K",
+            "1024x1792": "2K",
+            "1536x1024": "2K",
+            "1024x1536": "2K",
+            "1080p": "1080p",
+            "1k": "1080p",
+            "2k": "2K",
+            "4k": "4K",
+        }
+        normalized_size = (size or "").strip().lower()
+        return size_map.get(normalized_size, "1080p")
+
+    def _headers(self, api_key: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _client_timeout(self, model: str) -> httpx.Timeout:
+        normalized_model = self._normalize_model(model)
+        if normalized_model == "gpt-image-2":
+            # GPT-Image 2 在 OneLinkAI 网关上响应明显更慢，默认 120s 会频繁超时。
+            return httpx.Timeout(connect=30.0, read=600.0, write=120.0, pool=120.0)
+        return httpx.Timeout(120.0)
+
+    def _describe_http_error(self, exc: httpx.HTTPStatusError) -> str:
+        response = exc.response
+        body = ""
+        try:
+            body = response.text.strip()
+        except Exception:  # pragma: no cover - defensive fallback
+            body = ""
+        if body:
+            return f"HTTP request failed with status {response.status_code}: {body}"
+        return f"HTTP request failed with status {response.status_code}"
+
+    def _resolve_primary_reference_image(self, reference_images: list[str]) -> str | None:
+        if not reference_images:
+            return None
+        primary = reference_images[0].strip()
+        return primary or None
+
+    def _build_data_uri(self, data: bytes, content_type: str) -> str:
+        encoded = base64.b64encode(data).decode("ascii")
+        return f"data:{content_type};base64,{encoded}"
+
+    def _normalize_base64_payload(self, encoded: str) -> str:
+        cleaned = (encoded or "").strip()
+        if not cleaned:
+            raise ValueError("图片 base64 数据为空")
+
+        if cleaned.startswith("data:") and "," in cleaned:
+            _, cleaned = cleaned.split(",", 1)
+
+        normalized = "".join(cleaned.split()).replace("-", "+").replace("_", "/")
+        if not normalized:
+            raise ValueError("图片 base64 数据为空")
+
+        # 部分网关会返回缺失 padding 或 URL-safe 变体的 base64，这里统一修正。
+        remainder = len(normalized) % 4
+        if remainder:
+            normalized += "=" * (4 - remainder)
+        return normalized
+
+    def _decode_base64_payload(self, encoded: str) -> bytes:
+        normalized = self._normalize_base64_payload(encoded)
+        try:
+            return base64.b64decode(normalized)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("图片 base64 数据解码失败") from exc
+
+    def _guess_binary_image_content_type(self, data: bytes) -> str:
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if data.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+        if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            return "image/webp"
+        return "image/png"
+
+    def _build_image_data_uri_from_base64(self, encoded: str) -> str:
+        image_data = self._decode_base64_payload(encoded)
+        content_type = self._guess_binary_image_content_type(image_data)
+        return self._build_data_uri(image_data, content_type)
+
+    def _build_image_data_uri(self, encoded: str, content_type: str | None) -> str:
+        normalized_content_type = (content_type or "").strip() or "image/png"
+        return self._build_data_uri(self._decode_base64_payload(encoded), normalized_content_type)
+
+    def _extract_generated_images(self, data: dict) -> list[str]:
+        images: list[str] = []
+        raw_items = data.get("data", [])
+        if isinstance(raw_items, dict):
+            raw_items = [raw_items]
+        if not isinstance(raw_items, list):
+            raw_items = []
+
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if url:
+                images.append(url)
+                continue
+            b64_json = item.get("b64_json") or item.get("base64") or item.get("image_base64")
+            if isinstance(b64_json, str) and b64_json.strip():
+                images.append(self._build_image_data_uri_from_base64(b64_json))
+
+        if images:
+            return images
+
+        top_level_b64 = data.get("b64_json") or data.get("base64") or data.get("image_base64")
+        if isinstance(top_level_b64, str) and top_level_b64.strip():
+            images.append(self._build_image_data_uri_from_base64(top_level_b64))
+        return images
+
+    def _extract_gemini_generated_images(self, data: dict) -> list[str]:
+        images: list[str] = []
+        for candidate in data.get("candidates", []):
+            if not isinstance(candidate, dict):
+                continue
+            content = candidate.get("content")
+            if not isinstance(content, dict):
+                continue
+            for part in content.get("parts", []):
+                if not isinstance(part, dict):
+                    continue
+                inline_data = part.get("inlineData") or part.get("inline_data")
+                if not isinstance(inline_data, dict):
+                    continue
+                encoded = str(inline_data.get("data") or "").strip()
+                if not encoded:
+                    continue
+                mime_type = inline_data.get("mimeType") or inline_data.get("mime_type")
+                images.append(self._build_image_data_uri(encoded, mime_type))
+        return images
+
+    def _extract_vidu_generated_images(self, data: dict) -> list[str]:
+        images: list[str] = []
+        creations = data.get("creations") or data.get("data") or []
+        if isinstance(creations, dict):
+            creations = [creations]
+        if not isinstance(creations, list):
+            creations = []
+
+        for item in creations:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if url:
+                images.append(url)
+                continue
+            cover_url = str(item.get("cover_url") or item.get("thumbnail_url") or "").strip()
+            if cover_url:
+                images.append(cover_url)
+
+        return images
+
+    def _resolve_local_upload_path(self, url: str) -> Path:
+        return resolve_upload_path(url)
+
+    def _guess_image_content_type(self, path_or_url: str) -> str:
+        guessed_type, _ = mimetypes.guess_type(path_or_url)
+        return guessed_type or "image/jpeg"
+
+    def _prepare_reference_image_url(self, url: str) -> str:
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return ""
+        if cleaned.startswith("http://") or cleaned.startswith("https://"):
+            return cleaned
+        if cleaned.startswith("/uploads/"):
+            file_path = self._resolve_local_upload_path(cleaned)
+            if not file_path.exists() or not file_path.is_file():
+                raise ValueError(f"reference_images 本地文件不存在: {cleaned}")
+            image_data = file_path.read_bytes()
+            content_type = self._guess_image_content_type(str(file_path))
+            return self._build_data_uri(image_data, content_type)
+        return cleaned
+
+    def _parse_data_uri(self, value: str) -> tuple[str, str] | None:
+        cleaned = (value or "").strip()
+        if not cleaned.startswith("data:") or "," not in cleaned:
+            return None
+
+        header, encoded = cleaned.split(",", 1)
+        if ";base64" not in header:
+            return None
+
+        mime_type = header[5:].split(";", 1)[0].strip() or "image/png"
+        return mime_type, encoded.strip()
+
+    async def _build_gemini_reference_part(
+        self,
+        client: httpx.AsyncClient,
+        image: str,
+    ) -> dict[str, dict[str, str]]:
+        cleaned = (image or "").strip()
+        data_uri = self._parse_data_uri(cleaned)
+        if data_uri:
+            mime_type, encoded = data_uri
+            return {"inlineData": {"mimeType": mime_type, "data": encoded}}
+
+        if cleaned.startswith("http://") or cleaned.startswith("https://"):
+            response = await client.get(cleaned)
+            response.raise_for_status()
+            mime_type = (
+                response.headers.get("content-type", "").split(";", 1)[0].strip()
+                or self._guess_binary_image_content_type(response.content)
+            )
+            encoded = base64.b64encode(response.content).decode("ascii")
+            return {"inlineData": {"mimeType": mime_type, "data": encoded}}
+
+        try:
+            decoded_bytes = unquote_to_bytes(cleaned)
+            encoded = base64.b64encode(decoded_bytes).decode("ascii")
+            mime_type = self._guess_binary_image_content_type(decoded_bytes)
+            return {"inlineData": {"mimeType": mime_type, "data": encoded}}
+        except Exception as exc:  # pragma: no cover - defensive fallback
+            raise ValueError("Gemini 参考图仅支持 data URI、本地上传或可访问的图片 URL") from exc
+
+    async def _poll_vidu_image_task(
+        self,
+        client: httpx.AsyncClient,
+        task_id: str,
+        api_key: str,
+        base_url: str,
+        max_wait: int = 300,
+        poll_interval: int = 5,
+    ) -> list[str]:
+        start_time = time.time()
+        while time.time() - start_time < max_wait:
+            resp = await client.get(
+                f"{base_url.rstrip('/')}/vidu/ent/v2/tasks/{task_id}/creations",
+                headers=self._headers(api_key),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+
+            state = str(data.get("state") or data.get("status") or "").strip().lower()
+            if state in {"success", "succeeded", "completed"}:
+                images = self._extract_vidu_generated_images(data)
+                if images:
+                    return images
+                raise ValueError("Vidu 图片任务已完成，但未返回可用图片链接")
+
+            if state in {"failed", "error"}:
+                error = (
+                    data.get("err_msg")
+                    or data.get("err_code")
+                    or data.get("error")
+                    or "Vidu 图片生成失败"
+                )
+                raise ValueError(str(error))
+
+            await asyncio.sleep(poll_interval)
+
+        raise TimeoutError(f"Vidu 图片任务超时（>{max_wait}s）")
+
+    async def generate(
+        self,
+        prompt: str,
+        api_key: str,
+        base_url: str = "https://api.onelinkai.cloud",
+        model: str = "dall-e-3",
+        size: str = "1024x1024",
+        aspect_ratio: str | None = None,
+        resolution: str | None = None,
+        reference_images: list[str] | None = None,
+        n: int = 1,
+        watermark: bool = True,
+    ) -> list[str]:
+        resolved_model = self._normalize_model(model)
+        normalized_reference_images = [
+            self._prepare_reference_image_url(str(item))
+            for item in (reference_images or [])
+            if str(item).strip()
+        ]
+        primary_reference_image = self._resolve_primary_reference_image(normalized_reference_images)
+        try:
+            async with httpx.AsyncClient(timeout=self._client_timeout(resolved_model)) as client:
+                if self._is_vidu_image_model(resolved_model):
+                    request_count = max(1, n)
+                    images: list[str] = []
+
+                    for _ in range(request_count):
+                        payload = {
+                            "model": resolved_model,
+                            "prompt": prompt,
+                            "aspect_ratio": self._normalize_vidu_aspect_ratio(
+                                aspect_ratio,
+                                size,
+                                has_reference_images=bool(normalized_reference_images),
+                            ),
+                            "resolution": self._normalize_vidu_resolution(resolution, size),
+                        }
+                        if normalized_reference_images:
+                            payload["images"] = normalized_reference_images
+
+                        resp = await client.post(
+                            self._vidu_generation_url(base_url),
+                            headers=self._headers(api_key),
+                            json=payload,
+                        )
+                        resp.raise_for_status()
+                        data = resp.json()
+
+                        direct_images = self._extract_vidu_generated_images(data)
+                        if direct_images:
+                            images.extend(direct_images)
+                            continue
+
+                        task_id = str(data.get("task_id") or data.get("id") or "").strip()
+                        if not task_id:
+                            raise ValueError(f"{model} 未返回 task_id 或图片结果")
+
+                        images.extend(
+                            await self._poll_vidu_image_task(
+                                client,
+                                task_id,
+                                api_key,
+                                base_url,
+                            )
+                        )
+                        if len(images) >= request_count:
+                            break
+
+                    return images[:request_count]
+                if self._is_gemini_image_model(resolved_model):
+                    aspect_ratio_value = (aspect_ratio or "").strip() or "1:1"
+                    image_size_value = self._normalize_gemini_image_size(resolution, size)
+                    images: list[str] = []
+                    request_count = max(1, n)
+
+                    for _ in range(request_count):
+                        parts: list[dict] = [{"text": prompt}]
+                        for image in normalized_reference_images:
+                            parts.append(await self._build_gemini_reference_part(client, image))
+
+                        image_config: dict[str, str] = {"aspectRatio": aspect_ratio_value}
+                        if image_size_value:
+                            image_config["imageSize"] = image_size_value
+
+                        payload = {
+                            "contents": [{"parts": parts}],
+                            "generationConfig": {
+                                "responseModalities": ["TEXT", "IMAGE"],
+                                "imageConfig": image_config,
+                            },
+                        }
+                        resp = await client.post(
+                            self._gemini_generation_url(base_url, resolved_model),
+                            headers=self._headers(api_key),
+                            json=payload,
+                        )
+                        resp.raise_for_status()
+                        images.extend(self._extract_gemini_generated_images(resp.json()))
+                        if len(images) >= request_count:
+                            break
+
+                    return images[:request_count]
+                if self._is_doubao_image_model(resolved_model):
+                    if primary_reference_image:
+                        payload = {
+                            "model": resolved_model,
+                            "prompt": prompt,
+                            "image": primary_reference_image,
+                            "size": self._normalize_doubao_size(size),
+                            "output_format": "png",
+                            "watermark": watermark,
+                        }
+                        resp = await client.post(
+                            self._doubao_generation_url(base_url),
+                            headers=self._headers(api_key),
+                            json=payload,
+                        )
+                    else:
+                        payload = {
+                            "model": resolved_model,
+                            "prompt": prompt,
+                            "response_format": "url",
+                            "size": self._normalize_doubao_size(size),
+                        }
+                        if aspect_ratio:
+                            payload["aspect_ratio"] = aspect_ratio
+                        if resolution:
+                            payload["resolution"] = resolution
+                        resp = await client.post(
+                            self._doubao_generation_url(base_url),
+                            headers=self._headers(api_key),
+                            json=payload,
+                        )
+                else:
+                    payload = {
+                        "model": resolved_model,
+                        "prompt": prompt,
+                        "n": n,
+                    }
+                    if self._is_gpt_image_2_model(resolved_model):
+                        normalized_gpt_size = self._normalize_gpt_image_2_size(
+                            aspect_ratio,
+                            resolution,
+                            size,
+                        )
+                        normalized_gpt_resolution = self._normalize_gpt_image_2_resolution(
+                            resolution,
+                            size,
+                        )
+                        payload["response_format"] = "b64_json"
+                        if normalized_gpt_size:
+                            payload["size"] = normalized_gpt_size
+                        elif size and "x" in size.lower():
+                            payload["size"] = size
+                        if normalized_gpt_resolution:
+                            payload["resolution"] = normalized_gpt_resolution
+                        if normalized_reference_images:
+                            payload["image_urls"] = normalized_reference_images
+                    else:
+                        payload["size"] = size
+                    if aspect_ratio:
+                        payload["aspect_ratio"] = aspect_ratio
+                    if resolution and "resolution" not in payload:
+                        payload["resolution"] = resolution
+                    if normalized_reference_images:
+                        payload["reference_images"] = normalized_reference_images
+                    request_base_url = get_onelink_openai_compat_base_url(base_url)
+                    resp = await client.post(
+                        f"{request_base_url.rstrip('/')}/v1/images/generations",
+                        headers=self._headers(api_key),
+                        json=payload,
+                    )
+                resp.raise_for_status()
+                data = resp.json()
+                images = self._extract_generated_images(data)
+                if not images:
+                    raise ValueError(f"{resolved_model} 未返回可用图片数据")
+                return images
+        except httpx.TimeoutException as exc:
+            raise ValueError(f"{resolved_model} 响应超时，请稍后重试") from exc
+        except httpx.HTTPStatusError as exc:
+            raise ValueError(self._describe_http_error(exc)) from exc
+
+
+image_gen_service = ImageGenService()

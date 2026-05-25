@@ -4,59 +4,20 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from 'tiptap-markdown';
 import ReactMarkdown from 'react-markdown';
 import { PulsingBorder } from '@paper-design/shaders-react';
+import {
+  apiCreateEpisode,
+  apiGetEpisodes,
+  apiUpdateEpisode,
+  apiUploadEpisodeScript,
+  apiGenerateEpisodeScriptStream,
+  getNextEpisodeNumber,
+} from '../api/episode';
+import { apiExtractSubjects, apiGetModels } from '../api/subject';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
 const ALLOWED_EXTS = ['.txt', '.md', '.pdf', '.docx'];
-
-const MOCK_SCRIPT_MARKDOWN = `# 两只老虎的青枫奇遇
-
-## 第一集：陌生的邻居
-
-**场景1：青枫林·晨光草地（0:00-1:30）**
-
-【镜头1】俯拍：青枫林被晨雾笼罩，金黄的枫叶落在草地上，露珠折射阳光。背景音乐：轻快的森林鸟鸣声，轻柔的钢琴旋律。
-
-【镜头2】近景：橙色皮毛的小老虎乐乐，额头上的"王"字歪歪扭扭，尾巴翘得老高，正追着一只蝴蝶跑，爪子偶尔扒拉一下地上的枫叶。
-
-乐乐（活泼大喊，耳朵抖动）：别跑呀！陪我玩一会儿～
-
-【镜头3】特写：蝴蝶停在一片枫叶上，乐乐猛地扑过去，摔了个四脚朝天，肚皮露在外面，一脸懊恼。
-
-乐乐（揉着鼻子，小声嘟囔）：哼，居然敢耍我！
-
-**场景2：青枫林·枫树下（1:30-4:00）**
-
-【镜头1】侧拍：一棵粗壮的枫树下，白色皮毛的小老虎安安正安静地趴在石头上，闭着眼睛晒太阳，耳朵时不时动一下，警惕周围的动静。它的"王"字整齐端正，眼神沉稳。
-
-【镜头2】全景：乐乐摔疼后，抬头看到安安，眼睛一亮，尾巴甩得更欢，踮着脚尖跑过去。
-
-乐乐（凑到安安身边，小声试探）：喂！你是谁呀？怎么和我长得不一样？你也是老虎吗？
-
-【镜头3】特写：安安缓缓睁开眼睛，眼神冷淡，瞥了乐乐一眼，没有说话，只是往石头里面挪了挪，避开乐乐。
-
-乐乐（不气馁，凑得更近，鼻子快碰到安安的皮毛）：我叫乐乐！我住在这片林子的东边，你住在这里吗？我们一起玩好不好？
-
-【镜头4】中景：安安猛地站起身，耳朵竖起来，对着乐乐低吼了一声，转身跳进枫树林深处，只留下一个白色的背影。
-
-乐乐（被吓了一跳，往后退了两步，挠了挠头）：奇怪，它怎么不理我呀？
-
-**场景3：青枫林·小溪边（4:00-6:00）**
-
-【镜头1】中景：乐乐跟着安安的脚印，走到小溪边，看到安安正低头喝水，动作优雅，尾巴轻轻搭在地上。
-
-【镜头2】近景：乐乐小心翼翼地走过去，蹲在小溪另一边，也低下头喝水，时不时偷偷瞥向安安。
-
-乐乐（小声说）：我知道啦，你是不是不喜欢热闹？我不吵你，我们一起喝水好不好？
-
-【镜头3】特写：安安喝水的动作顿了一下，没有回头，也没有回应，但尾巴轻轻动了一下，没有再赶走乐乐。
-
-【镜头4】全景：阳光穿透枫叶，洒在两只老虎身上，小溪潺潺流淌，画面安静又温暖。
-
-【音效】轻微的水流声，远处的鸟鸣声，背景音乐渐弱。
-
-**【结尾字幕】** 下集预告：意外降临，乐乐陷入麻烦，安安会出手相助吗？`;
 
 function parseScriptOutline(markdown) {
   if (!markdown) return [];
@@ -375,15 +336,29 @@ function UploadPlaceholder({ onFileSelect, disabled = false }) {
   );
 }
 
-const MODEL_OPTIONS_1 = ['Doubao-Seed-2.0-Pro', 'Doubao-Seed-1.6', 'Claude Sonnet 4.6', 'GPT-4o'];
 const MODEL_OPTIONS_2 = ['集数：自动适应', '集数：1集', '集数：3集', '集数：5集', '集数：10集'];
 
-function ModelSelector({ label, options, width, disabled = false }) {
+function getModelOptionLabel(option) {
+  if (option && typeof option === 'object') {
+    return option.label || option.name || option.value || '';
+  }
+  return option || '';
+}
+
+function getModelOptionValue(option) {
+  if (option && typeof option === 'object') {
+    return option.value || option.modelId || option.name || option.label || '';
+  }
+  return option || '';
+}
+
+function ModelSelector({ value, options, width, disabled = false, onChange, placeholder = '请选择' }) {
   const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(label);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const ref = useRef(null);
+  const selectedLabel =
+    getModelOptionLabel(options.find((option) => getModelOptionValue(option) === value)) || placeholder;
 
   useEffect(() => {
     if (!open) return;
@@ -437,7 +412,7 @@ function ModelSelector({ label, options, width, disabled = false }) {
             textOverflow: 'ellipsis',
           }}
         >
-          {selected}
+          {selectedLabel}
         </div>
         <svg
           width="16"
@@ -472,12 +447,12 @@ function ModelSelector({ label, options, width, disabled = false }) {
             bottom: '100%',
           }}
         >
-          {options.map((option) => (
+          {options.map((option, index) => (
             <button
-              key={option}
+              key={`${getModelOptionValue(option)}-${index}`}
               type="button"
               onClick={() => {
-                setSelected(option);
+                onChange?.(getModelOptionValue(option));
                 setOpen(false);
               }}
               style={{
@@ -493,18 +468,18 @@ function ModelSelector({ label, options, width, disabled = false }) {
                 fontFamily: FONT,
                 fontSize: '12px',
                 lineHeight: '16px',
-                color: option === selected ? '#FFFFFF' : '#FFFFFFCC',
-                background: option === selected ? '#FFFFFF14' : 'transparent',
+                color: getModelOptionValue(option) === value ? '#FFFFFF' : '#FFFFFFCC',
+                background: getModelOptionValue(option) === value ? '#FFFFFF14' : 'transparent',
                 transition: 'background 0.15s',
               }}
               onMouseEnter={(event) => {
-                if (option !== selected) event.currentTarget.style.background = '#FFFFFF0A';
+                if (getModelOptionValue(option) !== value) event.currentTarget.style.background = '#FFFFFF0A';
               }}
               onMouseLeave={(event) => {
-                if (option !== selected) event.currentTarget.style.background = 'transparent';
+                if (getModelOptionValue(option) !== value) event.currentTarget.style.background = 'transparent';
               }}
             >
-              {option}
+              {getModelOptionLabel(option)}
             </button>
           ))}
         </div>
@@ -668,7 +643,14 @@ function FileCard({ file, onRemove, disabled = false }) {
   );
 }
 
-function InputCard({ onSend, width = '700px', disabled = false }) {
+function InputCard({
+  onSend,
+  width = '700px',
+  disabled = false,
+  modelOptions = [],
+  selectedModel = '',
+  onSelectedModelChange,
+}) {
   const [text, setText] = useState('');
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -686,7 +668,7 @@ function InputCard({ onSend, width = '700px', disabled = false }) {
 
   const handleSend = () => {
     if (!canSend) return;
-    onSend(text.trim(), files);
+    onSend(text.trim(), files, selectedModel);
     setText('');
     setFiles([]);
   };
@@ -790,8 +772,15 @@ function InputCard({ onSend, width = '700px', disabled = false }) {
         </div>
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0px', justifyContent: 'space-between', alignSelf: 'stretch' }}>
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', padding: 0 }}>
-            <ModelSelector label="Doubao-Seed-2.0-Pro" options={MODEL_OPTIONS_1} width="180px" disabled={disabled} />
-            <ModelSelector label="集数：自动适应" options={MODEL_OPTIONS_2} width="140px" disabled={disabled} />
+            <ModelSelector
+              value={selectedModel}
+              options={modelOptions}
+              width="180px"
+              disabled={disabled || modelOptions.length === 0}
+              onChange={onSelectedModelChange}
+              placeholder={modelOptions.length === 0 ? '请先配置对话模型' : '请选择模型'}
+            />
+            <ModelSelector value={MODEL_OPTIONS_2[0]} options={MODEL_OPTIONS_2} width="140px" disabled={disabled} />
           </div>
           <SendButton onClick={handleSend} disabled={!canSend} loading={disabled} />
         </div>
@@ -800,7 +789,7 @@ function InputCard({ onSend, width = '700px', disabled = false }) {
   );
 }
 
-function ScriptEmptyState({ onSend }) {
+function ScriptEmptyState({ onSend, modelOptions, selectedModel, onSelectedModelChange }) {
   return (
     <div
       style={{
@@ -814,7 +803,13 @@ function ScriptEmptyState({ onSend }) {
         paddingBottom: '24px',
       }}
     >
-      <InputCard onSend={onSend} width="700px" />
+      <InputCard
+        onSend={onSend}
+        width="700px"
+        modelOptions={modelOptions}
+        selectedModel={selectedModel}
+        onSelectedModelChange={onSelectedModelChange}
+      />
     </div>
   );
 }
@@ -1321,6 +1316,8 @@ function ScriptPanel({
   onSave,
   onCancelEdit,
   onGoToSubject,
+  onExtractSubject,
+  extractingSubjects,
   onStreamingDone,
   onActiveIndexChange,
   streamingIndex,
@@ -1361,7 +1358,7 @@ function ScriptPanel({
             <AiThinkingMessage />
           </div>
         ) : isStreaming ? (
-          <AiStreamingContent key={scriptContent} content={scriptContent} index={streamingIndex} onIndexChange={onStreamingIndexChange} onDone={onStreamingDone} />
+          <AiStreamingContent content={scriptContent} index={streamingIndex} onIndexChange={onStreamingIndexChange} onDone={onStreamingDone} />
         ) : isEditing ? (
           <ScriptEditor initialContent={draftContent} onContentChange={onDraftChange} containerRef={editorContentRef} />
         ) : (
@@ -1406,9 +1403,9 @@ function ScriptPanel({
           )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <PrimaryBtn onClick={() => onGoToSubject?.('char')} disabled={!scriptContent}>
+            <PrimaryBtn onClick={onExtractSubject} disabled={!scriptContent || extractingSubjects}>
               <span style={{ fontFamily: FONT_MEDIUM, fontSize: '14px', lineHeight: '18px', color: '#090909', whiteSpace: 'nowrap' }}>
-                开始提取主体
+                {extractingSubjects ? '提取中...' : '开始提取主体'}
               </span>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                 <path d="M14 8H2" stroke="#090909" strokeLinecap="round" strokeLinejoin="round" />
@@ -1422,28 +1419,73 @@ function ScriptPanel({
   );
 }
 
-export default function ScriptPage({ onGoToSubject, onEpisodesChange, phase: phaseProp, onPhaseChange, hasStarted: hasStartedProp, onHasStartedChange, scriptContent: scriptContentProp, onScriptContentChange, draftContent: draftContentProp, onDraftContentChange, streamingIndex: streamingIndexProp, onStreamingIndexChange }) {
-  const [phaseLocal, setPhaseLocalRaw] = useState('initial');
-  const [hasStartedLocal, setHasStartedLocalRaw] = useState(false);
-  const [scriptContentLocal, setScriptContentLocalRaw] = useState('');
-  const [draftContentLocal, setDraftContentLocalRaw] = useState('');
+function upsertEpisode(episodes, nextEpisode) {
+  const nextList = [...episodes.filter((episode) => episode.id !== nextEpisode.id), nextEpisode];
+  return nextList.sort((left, right) => left.episodeNumber - right.episodeNumber);
+}
+
+function createEpisodeListItems(episodes) {
+  return episodes.map((episode) => ({
+    id: episode.id,
+    title: episode.title,
+    level: 2,
+    offset: episode.episodeNumber,
+  }));
+}
+
+export default function ScriptPage({
+  projectId,
+  onGoToSubject,
+  episodes: episodesProp,
+  onEpisodesChange,
+  selectedEpisodeId: selectedEpisodeIdProp,
+  onSelectedEpisodeIdChange,
+  phase: phaseProp,
+  onPhaseChange,
+  hasStarted: hasStartedProp,
+  onHasStartedChange,
+  streamingIndex: streamingIndexProp,
+  onStreamingIndexChange,
+}) {
+  const [episodesLocal, setEpisodesLocal] = useState([]);
+  const [selectedEpisodeIdLocal, setSelectedEpisodeIdLocal] = useState(null);
+  const [phaseLocal, setPhaseLocal] = useState('initial');
+  const [hasStartedLocal, setHasStartedLocal] = useState(false);
   const [streamingIndexLocal, setStreamingIndexLocal] = useState(0);
+  const [draftContent, setDraftContent] = useState('');
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [extractingSubjects, setExtractingSubjects] = useState(false);
+  const [chatModelOptions, setChatModelOptions] = useState([]);
+  const [selectedChatModel, setSelectedChatModel] = useState('');
 
-  const isControlled = phaseProp !== undefined;
-  const phase = isControlled ? phaseProp : phaseLocal;
-  const hasStarted = isControlled ? hasStartedProp : hasStartedLocal;
-  const scriptContent = isControlled ? scriptContentProp : scriptContentLocal;
-  const draftContent = isControlled ? draftContentProp : draftContentLocal;
-  const streamingIndex = (isControlled && streamingIndexProp !== undefined) ? streamingIndexProp : streamingIndexLocal;
-  const setStreamingIndex = (isControlled && onStreamingIndexChange) ? onStreamingIndexChange : setStreamingIndexLocal;
-
-  const setPhase = isControlled ? onPhaseChange : setPhaseLocalRaw;
-  const setHasStarted = isControlled ? onHasStartedChange : setHasStartedLocalRaw;
-  const setScriptContent = isControlled ? onScriptContentChange : setScriptContentLocalRaw;
-  const setDraftContent = isControlled ? onDraftContentChange : setDraftContentLocalRaw;
-  const [selectedEpisode, setSelectedEpisode] = useState(0);
   const renderedContentRef = useRef(null);
   const editorContentRef = useRef(null);
+  const streamAbortRef = useRef(null);
+
+  const episodes = episodesProp !== undefined ? episodesProp : episodesLocal;
+  const selectedEpisodeId = selectedEpisodeIdProp !== undefined ? selectedEpisodeIdProp : selectedEpisodeIdLocal;
+  const phase = phaseProp !== undefined ? phaseProp : phaseLocal;
+  const hasStarted = hasStartedProp !== undefined ? hasStartedProp : hasStartedLocal;
+  const streamingIndex = streamingIndexProp !== undefined ? streamingIndexProp : streamingIndexLocal;
+
+  const setEpisodes = onEpisodesChange || setEpisodesLocal;
+  const setSelectedEpisodeId = onSelectedEpisodeIdChange || setSelectedEpisodeIdLocal;
+  const setPhase = onPhaseChange || setPhaseLocal;
+  const setHasStarted = onHasStartedChange || setHasStartedLocal;
+  const setStreamingIndex = onStreamingIndexChange || setStreamingIndexLocal;
+
+  const selectedEpisode = useMemo(
+    () => episodes.find((episode) => episode.id === selectedEpisodeId) || episodes[0] || null,
+    [episodes, selectedEpisodeId],
+  );
+
+  const scriptContent = selectedEpisode?.content || '';
+  const visibleContent = phase === 'edit' ? draftContent : scriptContent;
+  const episodeItems = useMemo(() => createEpisodeListItems(episodes), [episodes]);
+  const selectedEpisodeIndex = selectedEpisode
+    ? Math.max(episodes.findIndex((episode) => episode.id === selectedEpisode.id), 0)
+    : 0;
 
   useEffect(() => {
     ensureScrollbarStyle();
@@ -1451,71 +1493,291 @@ export default function ScriptPage({ onGoToSubject, onEpisodesChange, phase: pha
     ensureThinkingStyle();
   }, []);
 
-  const visibleContent = phase === 'edit' ? draftContent : scriptContent;
-  const outline = useMemo(() => parseScriptOutline(visibleContent).filter((item) => item.level === 2), [visibleContent]);
-
-  useEffect(() => {
-    onEpisodesChange?.(outline.map((item) => item.title));
-  }, [outline, onEpisodesChange]);
-  const episodeRailLoading = hasStarted && (phase === 'thinking' || phase === 'streaming');
-  const safeSelectedEpisode = outline.length > 0 ? Math.min(selectedEpisode, outline.length - 1) : 0;
-
-  const handleSend = (text, files) => {
-    if (!text && files.length === 0) return;
-
-    setHasStarted(true);
-    setPhase('thinking');
-    setScriptContent('');
-    setDraftContent('');
-    setSelectedEpisode(0);
-    setStreamingIndex(0);
-
-    setTimeout(() => {
-      setScriptContent(MOCK_SCRIPT_MARKDOWN);
-      setPhase('streaming');
-    }, 3000);
-  };
-
-  const handleStreamingDone = useCallback(() => {
-    setPhase('view');
+  useEffect(() => () => {
+    streamAbortRef.current?.abort();
   }, []);
 
-  const handleEdit = () => {
-    setDraftContent(scriptContent);
-    setPhase('edit');
-  };
+  useEffect(() => {
+    if (phase !== 'edit') {
+      setDraftContent(scriptContent);
+    }
+  }, [scriptContent, selectedEpisode?.id, phase]);
 
-  const handleSave = () => {
-    if (!draftContent) return;
-    setScriptContent(draftContent);
-    setPhase('view');
-  };
+  useEffect(() => {
+    if (!episodes.length) {
+      setSelectedEpisodeId(null);
+      setHasStarted(false);
+      if (phase !== 'thinking' && phase !== 'streaming') {
+        setPhase('initial');
+      }
+      return;
+    }
 
-  const handleCancelEdit = () => {
-    setDraftContent(scriptContent);
-    setPhase('view');
-  };
+    setHasStarted(true);
 
-  const handleSelectEpisode = useCallback(
-    (index) => {
-      setSelectedEpisode(index);
-      requestAnimationFrame(() => {
-        const item = outline[index];
-        if (!item) return;
-        const container = phase === 'edit'
-          ? editorContentRef.current
-          : renderedContentRef.current;
-        if (!container) return;
-        const headings = container.querySelectorAll('h2');
-        const heading = Array.from(headings).find((el) => el.textContent.trim() === item.title.trim());
-        if (!heading) return;
-        const containerTop = container.getBoundingClientRect().top;
-        const headingTop = heading.getBoundingClientRect().top;
-        container.scrollTop += headingTop - containerTop - 20;
+    if (!selectedEpisodeId || !episodes.some((episode) => episode.id === selectedEpisodeId)) {
+      setSelectedEpisodeId(episodes[0].id);
+    }
+
+    if (phase === 'initial') {
+      setPhase('view');
+    }
+  }, [episodes, selectedEpisodeId, phase, setHasStarted, setPhase, setSelectedEpisodeId]);
+
+  const loadEpisodes = useCallback(async () => {
+    if (!projectId) return;
+
+    setLoadingEpisodes(true);
+    setErrorMessage('');
+
+    try {
+      const list = await apiGetEpisodes(projectId);
+      setEpisodes(list);
+      setStreamingIndex(0);
+    } catch (error) {
+      console.error('加载分集失败', error);
+      setEpisodes([]);
+      setSelectedEpisodeId(null);
+      setHasStarted(false);
+      setPhase('initial');
+      setErrorMessage(error.message || '加载分集失败');
+    } finally {
+      setLoadingEpisodes(false);
+    }
+  }, [projectId, setEpisodes, setHasStarted, setPhase, setSelectedEpisodeId, setStreamingIndex]);
+
+  useEffect(() => {
+    loadEpisodes();
+  }, [loadEpisodes]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!projectId) {
+      setChatModelOptions([]);
+      setSelectedChatModel('');
+      return undefined;
+    }
+
+    apiGetModels('chat')
+      .then((list) => {
+        if (cancelled) return;
+        setChatModelOptions(list);
+        setSelectedChatModel((current) => {
+          if (list.some((option) => getModelOptionValue(option) === current)) {
+            return current;
+          }
+          return getModelOptionValue(list[0]) || '';
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setChatModelOptions([]);
+        setSelectedChatModel('');
       });
-    },
-    [outline, phase],
-  );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  const updateEpisodes = useCallback((updater) => {
+    setEpisodes((previousEpisodes) => {
+      const safePreviousEpisodes = Array.isArray(previousEpisodes) ? previousEpisodes : [];
+      return typeof updater === 'function' ? updater(safePreviousEpisodes) : updater;
+    });
+  }, [setEpisodes]);
+
+  const handleSend = useCallback(async (text, files, model) => {
+    const prompt = text.trim();
+    if (!projectId || (!prompt && files.length === 0)) return;
+
+    setErrorMessage('');
+    setHasStarted(true);
+    setDraftContent('');
+
+    try {
+      let targetEpisode = selectedEpisode;
+      const shouldCreateEpisode = !selectedEpisode || Boolean(selectedEpisode.content?.trim());
+
+      if (shouldCreateEpisode) {
+        targetEpisode = await apiCreateEpisode(
+          projectId,
+          {
+            episodeNumber: getNextEpisodeNumber(episodes),
+          },
+          episodes,
+        );
+        updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, targetEpisode));
+      }
+
+      setSelectedEpisodeId(targetEpisode.id);
+
+      if (files.length > 0 && !prompt) {
+        const uploadedEpisode = await apiUploadEpisodeScript(projectId, targetEpisode.id, files[0]);
+        updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, uploadedEpisode));
+        setSelectedEpisodeId(uploadedEpisode.id);
+        setStreamingIndex(uploadedEpisode.content.length);
+        setPhase('view');
+        return;
+      }
+
+      if (!prompt) {
+        setPhase('view');
+        return;
+      }
+
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = new AbortController();
+
+      setStreamingIndex(0);
+      setPhase('thinking');
+      updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, {
+        ...targetEpisode,
+        content: '',
+        status: 'draft',
+      }));
+
+      let hasStreamStarted = false;
+      const streamedContent = await apiGenerateEpisodeScriptStream(projectId, targetEpisode.id, {
+        prompt,
+        model: model || selectedChatModel || undefined,
+        signal: streamAbortRef.current.signal,
+        onChunk: (_chunk, fullContent) => {
+          if (!hasStreamStarted) {
+            hasStreamStarted = true;
+            setPhase('streaming');
+          }
+
+          updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, {
+            ...targetEpisode,
+            content: fullContent,
+            status: 'draft',
+          }));
+        },
+      });
+
+      const persistedEpisode = await apiUpdateEpisode(projectId, targetEpisode.id, {
+        content: streamedContent,
+        status: 'scripted',
+      });
+
+      updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, persistedEpisode));
+      setSelectedEpisodeId(persistedEpisode.id);
+      setDraftContent(persistedEpisode.content);
+      setStreamingIndex(persistedEpisode.content.length);
+      setPhase('view');
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+
+      console.error('处理剧本失败', error);
+      setErrorMessage(error.message || '处理剧本失败');
+      setPhase(episodes.length ? 'view' : 'initial');
+    } finally {
+      streamAbortRef.current = null;
+    }
+  }, [
+    episodes,
+    projectId,
+    selectedEpisode,
+    setHasStarted,
+    setPhase,
+    setSelectedEpisodeId,
+    setStreamingIndex,
+    selectedChatModel,
+    updateEpisodes,
+  ]);
+
+  const handleEdit = useCallback(() => {
+    if (!selectedEpisode) return;
+    setDraftContent(selectedEpisode.content || '');
+    setErrorMessage('');
+    setPhase('edit');
+  }, [selectedEpisode, setPhase]);
+
+  const handleSave = useCallback(async () => {
+    if (!projectId || !selectedEpisode) return;
+
+    try {
+      setErrorMessage('');
+      const updatedEpisode = await apiUpdateEpisode(projectId, selectedEpisode.id, {
+        content: draftContent,
+        status: 'scripted',
+      });
+      updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, updatedEpisode));
+      setDraftContent(updatedEpisode.content);
+      setPhase('view');
+    } catch (error) {
+      console.error('保存剧本失败', error);
+      setErrorMessage(error.message || '保存剧本失败');
+    }
+  }, [draftContent, projectId, selectedEpisode, setPhase, updateEpisodes]);
+
+  const handleCancelEdit = useCallback(() => {
+    setDraftContent(selectedEpisode?.content || '');
+    setPhase(selectedEpisode ? 'view' : 'initial');
+  }, [selectedEpisode, setPhase]);
+
+  const handleExtractSubject = useCallback(async () => {
+    if (!projectId || !selectedEpisode?.id || !scriptContent.trim()) return;
+
+    setErrorMessage('');
+    setExtractingSubjects(true);
+
+    try {
+      let latestEpisode = selectedEpisode;
+      const shouldSaveDraft = phase === 'edit' && draftContent !== scriptContent;
+
+      if (shouldSaveDraft) {
+        latestEpisode = await apiUpdateEpisode(projectId, selectedEpisode.id, {
+          content: draftContent,
+          status: 'scripted',
+        });
+        updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, latestEpisode));
+        setDraftContent(latestEpisode.content);
+      }
+
+      await apiExtractSubjects(projectId, latestEpisode.id);
+
+      const extractedEpisode = await apiUpdateEpisode(projectId, latestEpisode.id, {
+        status: 'extracted',
+      });
+      updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, extractedEpisode));
+      setSelectedEpisodeId(extractedEpisode.id);
+      setDraftContent(extractedEpisode.content);
+      setPhase('view');
+      onGoToSubject?.('char');
+    } catch (error) {
+      console.error('提取主体失败', error);
+      setErrorMessage(error.message || '提取主体失败');
+    } finally {
+      setExtractingSubjects(false);
+    }
+  }, [
+    draftContent,
+    onGoToSubject,
+    phase,
+    projectId,
+    scriptContent,
+    selectedEpisode,
+    setPhase,
+    setSelectedEpisodeId,
+    updateEpisodes,
+  ]);
+
+  const handleSelectEpisode = useCallback((index) => {
+    const nextEpisode = episodes[index];
+    if (!nextEpisode) return;
+
+    setSelectedEpisodeId(nextEpisode.id);
+    setDraftContent(nextEpisode.content || '');
+    setStreamingIndex(0);
+    setErrorMessage('');
+
+    if (phase === 'edit') {
+      setPhase('view');
+    }
+  }, [episodes, phase, setPhase, setSelectedEpisodeId, setStreamingIndex]);
 
   return (
     <div
@@ -1537,10 +1799,20 @@ export default function ScriptPage({ onGoToSubject, onEpisodesChange, phase: pha
       }}
     >
       {!hasStarted ? (
-        <ScriptEmptyState onSend={handleSend} />
+        <ScriptEmptyState
+          onSend={handleSend}
+          modelOptions={chatModelOptions}
+          selectedModel={selectedChatModel}
+          onSelectedModelChange={setSelectedChatModel}
+        />
       ) : (
         <div style={{ display: 'flex', minHeight: 0, flex: 1, alignItems: 'stretch', gap: '24px', alignSelf: 'stretch' }}>
-          <EpisodeList outline={outline} selectedIndex={safeSelectedEpisode} onSelect={handleSelectEpisode} loading={episodeRailLoading} />
+          <EpisodeList
+            outline={episodeItems}
+            selectedIndex={selectedEpisodeIndex}
+            onSelect={handleSelectEpisode}
+            loading={loadingEpisodes}
+          />
 
           <div style={{ display: 'flex', minHeight: 0, flex: 1, flexDirection: 'column', alignItems: 'stretch', justifyContent: 'space-between', gap: '24px', alignSelf: 'stretch', overflow: 'hidden' }}>
             <div style={{ display: 'flex', flex: 1, minHeight: 0, justifyContent: 'center', alignItems: 'stretch', overflow: 'hidden' }}>
@@ -1554,8 +1826,10 @@ export default function ScriptPage({ onGoToSubject, onEpisodesChange, phase: pha
                   onSave={handleSave}
                   onCancelEdit={handleCancelEdit}
                   onGoToSubject={onGoToSubject}
-                  onStreamingDone={handleStreamingDone}
-                  onActiveIndexChange={setSelectedEpisode}
+                  onExtractSubject={handleExtractSubject}
+                  extractingSubjects={extractingSubjects}
+                  onStreamingDone={() => {}}
+                  onActiveIndexChange={() => {}}
                   streamingIndex={streamingIndex}
                   onStreamingIndexChange={setStreamingIndex}
                   renderedContentRef={renderedContentRef}
@@ -1564,8 +1838,22 @@ export default function ScriptPage({ onGoToSubject, onEpisodesChange, phase: pha
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'center', alignSelf: 'stretch', paddingTop: '8px', overflow: 'visible', flexShrink: 0 }}>
-              <InputCard onSend={handleSend} width="min(700px, 100%)" disabled={phase === 'thinking' || phase === 'streaming'} />
+            <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignSelf: 'stretch', paddingTop: '8px', overflow: 'visible', flexShrink: 0, gap: '8px' }}>
+              {errorMessage ? (
+                <div style={{ alignSelf: 'center', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FF8F8F' }}>
+                  {errorMessage}
+                </div>
+              ) : null}
+              <div style={{ display: 'flex', justifyContent: 'center', alignSelf: 'stretch' }}>
+                <InputCard
+                  onSend={handleSend}
+                  width="min(700px, 100%)"
+                  disabled={phase === 'thinking' || phase === 'streaming'}
+                  modelOptions={chatModelOptions}
+                  selectedModel={selectedChatModel}
+                  onSelectedModelChange={setSelectedChatModel}
+                />
+              </div>
             </div>
           </div>
         </div>

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>菜单链接占位页</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #090909;
+        --panel: rgba(22, 22, 22, 0.92);
+        --panel-border: rgba(255, 255, 255, 0.08);
+        --text-primary: #ffffff;
+        --text-secondary: rgba(255, 255, 255, 0.72);
+        --text-tertiary: rgba(255, 255, 255, 0.52);
+        --accent: #2dc3e1;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background:
+          radial-gradient(circle at top, rgba(45, 195, 225, 0.18), transparent 36%),
+          linear-gradient(180deg, #111111 0%, var(--bg) 100%);
+        color: var(--text-primary);
+        font-family: "Alibaba PuHuiTi 2.0", "PingFang SC", system-ui, sans-serif;
+      }
+
+      .panel {
+        width: min(560px, 100%);
+        border-radius: 20px;
+        border: 1px solid var(--panel-border);
+        background: var(--panel);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(20px);
+        padding: 32px;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: rgba(45, 195, 225, 0.12);
+        color: var(--accent);
+        font-size: 12px;
+        line-height: 16px;
+      }
+
+      h1 {
+        margin: 16px 0 12px;
+        font-size: 28px;
+        line-height: 1.25;
+      }
+
+      p {
+        margin: 0;
+        color: var(--text-secondary);
+        font-size: 14px;
+        line-height: 1.75;
+      }
+
+      .meta {
+        margin-top: 24px;
+        padding: 16px;
+        border-radius: 16px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .meta-row + .meta-row {
+        margin-top: 10px;
+      }
+
+      .meta-label {
+        color: var(--text-tertiary);
+        font-size: 12px;
+        line-height: 16px;
+      }
+
+      .meta-value {
+        margin-top: 4px;
+        color: var(--text-primary);
+        font-size: 14px;
+        line-height: 20px;
+        word-break: break-all;
+      }
+
+      .actions {
+        display: flex;
+        gap: 12px;
+        margin-top: 24px;
+        flex-wrap: wrap;
+      }
+
+      .action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-primary);
+        font-size: 14px;
+        text-decoration: none;
+        cursor: pointer;
+      }
+
+      .action.primary {
+        background: linear-gradient(180deg, rgba(45, 195, 225, 0.28), rgba(45, 195, 225, 0.16));
+        border-color: rgba(45, 195, 225, 0.28);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="panel">
+      <div class="eyebrow">miioo 菜单链接占位</div>
+      <h1 id="title">占位页面</h1>
+      <p id="description">当前菜单项已具备可点击跳转能力，这里是用于联调和验收的占位页面。</p>
+
+      <section class="meta" aria-label="占位信息">
+        <div class="meta-row">
+          <div class="meta-label">菜单项</div>
+          <div class="meta-value" id="meta-title">-</div>
+        </div>
+        <div class="meta-row">
+          <div class="meta-label">占位标识</div>
+          <div class="meta-value" id="meta-slug">-</div>
+        </div>
+        <div class="meta-row">
+          <div class="meta-label">当前地址</div>
+          <div class="meta-value" id="meta-url">-</div>
+        </div>
+      </section>
+
+      <div class="actions">
+        <a class="action primary" href="/" id="go-home">返回首页</a>
+        <button class="action" type="button" id="copy-url">复制当前链接</button>
+      </div>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const title = params.get("title") || "占位页面";
+      const slug = params.get("slug") || "menu-link-placeholder";
+
+      document.title = title + " - 占位页";
+      document.getElementById("title").textContent = title;
+      document.getElementById("description").textContent =
+        "该入口当前使用占位链接进行导航验证，后续拿到正式地址后只需替换菜单映射即可。";
+      document.getElementById("meta-title").textContent = title;
+      document.getElementById("meta-slug").textContent = slug;
+      document.getElementById("meta-url").textContent = window.location.href;
+
+      document.getElementById("copy-url").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(window.location.href);
+          document.getElementById("copy-url").textContent = "已复制";
+          window.setTimeout(() => {
+            document.getElementById("copy-url").textContent = "复制当前链接";
+          }, 1500);
+        } catch (error) {
+          document.getElementById("copy-url").textContent = "复制失败";
+          window.setTimeout(() => {
+            document.getElementById("copy-url").textContent = "复制当前链接";
+          }, 1500);
+        }
+      });
+    </script>
+  </body>
+</html>

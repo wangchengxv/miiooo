@@ -1,7 +1,20 @@
 import { useState, useRef, useEffect } from 'react';
 import BatchGenerateModal from '../components/BatchGenerateModal';
 import AssetPickerModal from '../components/AssetPickerModal';
-import { apiCreateSubject, apiUpdateSubject, apiDeleteSubject, apiGenerateSubjectImage, apiBatchGenerate, apiGetEpisodes, apiGetModels } from '../api/subject';
+import {
+  apiBatchGenerate,
+  apiCreateSubject,
+  apiDownloadSubjectImage,
+  apiDeleteSubject,
+  apiGenerateSubjectImage,
+  apiGetEpisodes,
+  apiGetModels,
+  apiGetSubjectImages,
+  apiGetSubjects,
+  apiGetVoices,
+  apiSetPrimarySubjectImage,
+  apiUpdateSubject,
+} from '../api/subject';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
@@ -83,6 +96,8 @@ function EpisodeSelector({ episodes, value, onChange }) {
   const [hovered, setHovered] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const rootRef = useRef(null);
+  const selectedEpisode = episodes.find((episode) => episode.id === value);
+  const selectedLabel = selectedEpisode?.label || selectedEpisode?.title || '';
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +123,7 @@ function EpisodeSelector({ episodes, value, onChange }) {
             className="flex-1 text-input-text-content text-font-size-14 shrink-0"
             style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, lineHeight: '20px' }}
           >
-            {value}
+            {selectedLabel}
           </span>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
             <path d="M10.5 5.833L7 9.333L3.5 5.833H10.5Z" fill="#FFFFFF99" stroke="#FFFFFF99" strokeWidth="1.167" strokeLinejoin="round" />
@@ -129,7 +144,7 @@ function EpisodeSelector({ episodes, value, onChange }) {
           onClick={() => setOpen(true)}
         >
           <span style={{ fontFamily: FONT_MEDIUM, fontSize: '14px', lineHeight: '20px', color: '#FFFFFFD9', fontWeight: 500 }}>
-            {value}
+            {selectedLabel}
           </span>
         </div>
       )}
@@ -149,11 +164,11 @@ function EpisodeSelector({ episodes, value, onChange }) {
           }}
         >
           {episodes.map((ep, i) => {
-            const isActive = ep === value;
+            const isActive = ep.id === value;
             const isHov = hoveredIdx === i;
             return (
               <div
-                key={ep}
+                key={ep.id}
                 className="flex items-center px-[12px] rounded-md shrink-0"
                 style={{
                   height: `${ITEM_HEIGHT}px`,
@@ -169,13 +184,13 @@ function EpisodeSelector({ episodes, value, onChange }) {
                 }}
                 onMouseEnter={() => setHoveredIdx(i)}
                 onMouseLeave={() => setHoveredIdx(null)}
-                onClick={() => { onChange(ep); setOpen(false); }}
+                onClick={() => { onChange(ep.id); setOpen(false); }}
               >
                 <span
                   className="w-fit shrink-0 text-font-size-14 font-font-weight-regular"
                   style={{ fontFamily: FONT }}
                 >
-                  {ep}
+                  {ep.label || ep.title}
                 </span>
               </div>
             );
@@ -188,7 +203,18 @@ function EpisodeSelector({ episodes, value, onChange }) {
 
 // ── Toolbar ────────────────────────────────────────────────────────────────
 
-function Toolbar({ projectName, onBack, onAddChar, onBatchGen, onStartStoryboard, addLabel = '添加角色', tabLabel = '角色' }) {
+function Toolbar({
+  projectName,
+  episodes = [],
+  activeEpisode,
+  onEpisodeChange,
+  onBack,
+  onAddChar,
+  onBatchGen,
+  onStartStoryboard,
+  addLabel = '添加角色',
+  tabLabel = '角色',
+}) {
   const [arrowHovered, setArrowHovered] = useState(false);
   return (
     <div className="flex items-center justify-between self-stretch shrink-0">
@@ -206,6 +232,12 @@ function Toolbar({ projectName, onBack, onAddChar, onBatchGen, onStartStoryboard
         <span style={{ fontFamily: FONT_MEDIUM, fontSize: '16px', lineHeight: '22px', color: '#FFFFFF', fontWeight: 500 }}>
           {projectName}
         </span>
+        {episodes.length > 0 && (
+          <>
+            <span style={{ color: '#FFFFFF66', fontSize: '14px', lineHeight: '20px' }}>/</span>
+            <EpisodeSelector episodes={episodes} value={activeEpisode} onChange={onEpisodeChange} />
+          </>
+        )}
       </div>
 
       {/* actions */}
@@ -321,8 +353,6 @@ function TabNav({ activeTab, counts, onChange }) {
 
 // ── Voice select modal ─────────────────────────────────────────────────────
 
-const VOICE_OPTIONS = ['霸气威武', '高冷御姐', '温柔甜美', '活泼少年', '沉稳大叔', '清新少女', '磁性男声', '俏皮萝莉'];
-
 const ChevronDownIcon = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
     <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
@@ -355,32 +385,51 @@ const PlayingWaveIcon = ({ color = '#2DC3E1', size = 16 }) => (
   </div>
 );
 
-function SelectField({ label, value }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
-      <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF99' }}>{label}</span>
-      <div
-        style={{
-          display: 'flex', alignItems: 'center', height: '36px', width: '100%',
-          borderRadius: '8px', padding: '0 12px', gap: '8px',
-          background: '#1D1E1E', border: '1px solid #FFFFFF14', outline: '1px solid #00000080',
-        }}
-      >
-        <span style={{ flex: 1, fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{value}</span>
-        <ChevronDownIcon />
-      </div>
-    </div>
-  );
+function formatVoiceMeta(voice) {
+  return [voice?.language, voice?.gender, voice?.ageGroup].filter(Boolean).join(' / ');
 }
 
-function VoiceCard({ label, active, onClick }) {
+function VoiceCard({ voice, active, onClick }) {
   const [playing, setPlaying] = useState(false);
+  const audioRef = useRef(null);
+
+  useEffect(() => () => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+  }, []);
+
+  const handlePreview = (event) => {
+    event.stopPropagation();
+
+    if (!voice?.previewUrl) return;
+
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+      audioRef.current = null;
+      setPlaying(false);
+      return;
+    }
+
+    const audio = new Audio(voice.previewUrl);
+    audioRef.current = audio;
+    audio.addEventListener('ended', () => {
+      audioRef.current = null;
+      setPlaying(false);
+    }, { once: true });
+    audio.play().then(() => {
+      setPlaying(true);
+    }).catch(() => {
+      audioRef.current = null;
+      setPlaying(false);
+    });
+  };
+
   return (
     <div
       onClick={onClick}
       style={{
         flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-        gap: '6px', borderRadius: '8px', padding: '8px', cursor: 'pointer',
+        gap: '6px', borderRadius: '8px', padding: '12px 8px', cursor: 'pointer',
         background: '#1D1E1E',
         border: `1px solid ${active ? '#2DC3E1' : '#FFFFFF14'}`,
         transition: 'border-color 0.12s',
@@ -388,29 +437,40 @@ function VoiceCard({ label, active, onClick }) {
     >
       <button
         type="button"
-        onClick={(e) => { e.stopPropagation(); setPlaying((v) => !v); }}
-        style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+        onClick={handlePreview}
+        disabled={!voice?.previewUrl}
+        style={{ background: 'transparent', border: 'none', padding: 0, cursor: voice?.previewUrl ? 'pointer' : 'default', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
         {playing
           ? <PlayingWaveIcon color="#2DC3E1" size={16} />
-          : <HeadphoneIcon color="#2DC3E1" />
+          : <HeadphoneIcon color={voice?.previewUrl ? '#2DC3E1' : '#FFFFFF33'} />
         }
       </button>
       <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '17px', color: active ? '#2DC3E1' : '#FFFFFF99', textAlign: 'center' }}>
-        {label}
+        {voice?.name || ''}
       </span>
+      {formatVoiceMeta(voice) ? (
+        <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF4D', textAlign: 'center' }}>
+          {formatVoiceMeta(voice)}
+        </span>
+      ) : null}
     </div>
   );
 }
 
-function VoiceSelectModal({ open, onClose, onConfirm, currentVoice }) {
-  const [selected, setSelected] = useState(currentVoice || VOICE_OPTIONS[0]);
+function VoiceSelectModal({ open, onClose, onConfirm, currentVoice, voices = [] }) {
+  const [selected, setSelected] = useState(currentVoice || '');
+
+  useEffect(() => {
+    if (!open) return;
+    setSelected(currentVoice || '');
+  }, [open, currentVoice]);
 
   if (!open) return null;
 
   const rows = [];
-  for (let i = 0; i < VOICE_OPTIONS.length; i += 4) {
-    rows.push(VOICE_OPTIONS.slice(i, i + 4));
+  for (let i = 0; i < voices.length; i += 4) {
+    rows.push(voices.slice(i, i + 4));
   }
 
   return (
@@ -449,25 +509,23 @@ function VoiceSelectModal({ open, onClose, onConfirm, currentVoice }) {
           </button>
         </div>
 
-        {/* filters */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '8px 24px', background: '#161616' }}>
-          <div style={{ display: 'flex', gap: '16px' }}>
-            <SelectField label="性别" value="不限" />
-            <SelectField label="年龄" value="不限" />
-          </div>
-          <div style={{ display: 'flex', gap: '16px' }}>
-            <SelectField label="情感" value="不限" />
-            <SelectField label="语种" value="中文" />
-          </div>
-
-          {/* voice grid */}
-          {rows.map((row, ri) => (
+          {rows.length > 0 ? rows.map((row, ri) => (
             <div key={ri} style={{ display: 'flex', gap: '14px' }}>
-              {row.map((v) => (
-                <VoiceCard key={v} label={v} active={selected === v} onClick={() => setSelected(v)} />
+              {row.map((voice) => (
+                <VoiceCard
+                  key={voice.voiceId || voice.id}
+                  voice={voice}
+                  active={selected === voice.voiceId}
+                  onClick={() => setSelected(voice.voiceId)}
+                />
               ))}
             </div>
-          ))}
+          )) : (
+            <div style={{ padding: '20px 0', textAlign: 'center', fontFamily: FONT, fontSize: '14px', lineHeight: '20px', color: '#FFFFFF66' }}>
+              暂无可用音色
+            </div>
+          )}
         </div>
 
         {/* footer */}
@@ -489,9 +547,14 @@ function VoiceSelectModal({ open, onClose, onConfirm, currentVoice }) {
               height: '36px', borderRadius: '8px', padding: '1px',
               backgroundImage: 'linear-gradient(in oklab 148.76deg, oklab(94.7% -0.078 -0.022 / 30%) 3.64%, oklab(75.5% -0.102 -0.072 / 0%) 42.81%), linear-gradient(in oklab 180deg, #FFFFFF14, #FFFFFF14)',
               boxShadow: '#00000066 3px 3px 8px', outline: '1px solid #00000080',
-              cursor: 'pointer', display: 'flex',
+              cursor: selected ? 'pointer' : 'default', display: 'flex',
+              opacity: selected ? 1 : 0.5,
             }}
-            onClick={() => { onConfirm?.(selected); onClose(); }}
+            onClick={() => {
+              if (!selected) return;
+              onConfirm?.(selected);
+              onClose();
+            }}
           >
             <div style={{ display: 'flex', alignItems: 'center', flex: 1, borderRadius: '7px', padding: '0 15px', background: '#161616' }}>
               <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF', whiteSpace: 'nowrap' }}>确认</span>
@@ -729,9 +792,8 @@ function MoreMenu({ onDownload, onDelete }) {
   );
 }
 
-function CharCard({ name, desc, imageUrl, voice, onVoiceClick, onClick }) {
+function CharCard({ name, desc, imageUrl, voice, onVoiceClick, onClick, onDelete }) {
   const [hovered, setHovered] = useState(false);
-  const [voicePlaying, setVoicePlaying] = useState(false);
 
   return (
     <div
@@ -765,7 +827,7 @@ function CharCard({ name, desc, imageUrl, voice, onVoiceClick, onClick }) {
           style={{ top: '8px', right: '8px', opacity: hovered ? 1 : 0, transition: 'opacity 0.15s' }}
           onClick={(e) => e.stopPropagation()}
         >
-          <MoreMenu onDownload={() => {}} onDelete={() => {}} />
+          <MoreMenu onDownload={() => {}} onDelete={onDelete} />
         </div>
       </div>
 
@@ -804,20 +866,7 @@ function CharCard({ name, desc, imageUrl, voice, onVoiceClick, onClick }) {
                 fontFamily: FONT, fontSize: '12px', lineHeight: '17px', color: '#FFFFFF',
               }}
             >
-              {voice || '未选择'}
-            </button>
-            {/* headphone preview icon */}
-            <button
-              type="button"
-              title={!voice ? '请先选择音色' : voicePlaying ? '停止试听' : '试听'}
-              disabled={!voice}
-              onClick={(e) => { e.stopPropagation(); if (voice) setVoicePlaying((v) => !v); }}
-              style={{ background: 'transparent', border: 'none', padding: 0, cursor: voice ? 'pointer' : 'not-allowed', display: 'flex', alignItems: 'center' }}
-            >
-              {voicePlaying && voice
-                ? <PlayingWaveIcon color="#2DC3E1" size={16} />
-                : <HeadphoneIcon color={voice ? '#2DC3E1' : '#FFFFFF26'} />
-              }
+              {voice || '选择音色'}
             </button>
           </div>
         </div>}
@@ -851,19 +900,6 @@ function AddCard({ onClick }) {
     </div>
   );
 }
-
-// ── Mock data ──────────────────────────────────────────────────────────────
-
-const INITIAL_CHARS = [
-  { id: 1, name: '虎大', desc: '森林里最年长的老虎，性格沉稳，是两兄弟中的大哥，负责保护弟弟虎二。', imageUrl: null, voice: '霸气威武' },
-  { id: 2, name: '虎二', desc: '活泼好动的小老虎，总是惹麻烦，但心地善良，对哥哥虎大十分依赖。', imageUrl: null, voice: '霸气威武' },
-  { id: 3, name: '狐狸阿九', desc: '狡猾却重情义的狐狸，表面上爱耍小聪明，关键时刻总会挺身而出。', imageUrl: null, voice: '霸气威武' },
-  { id: 4, name: '老猫头鹰', desc: '森林里的智者，见过无数风雨，总在两只老虎迷路时给出关键指引。', imageUrl: null, voice: '霸气威武' },
-  { id: 5, name: '小松鼠', desc: '话多又热心的小松鼠，是森林里的消息灵通人士，喜欢收集各种坚果和秘密。', imageUrl: null, voice: '霸气威武' },
-  { id: 6, name: '大灰狼', desc: '看似凶猛的反派，实则只是想找人一起玩，孤独是他最大的秘密。', imageUrl: null, voice: '霸气威武' },
-];
-
-const MOCK_PROPS = [];
 
 // ── Edit subject panel ─────────────────────────────────────────────────────
 
@@ -947,7 +983,11 @@ function ImageItemUpload({ onUpload }) {
         accept="image"
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
-        onConfirm={(ids) => { if (ids.length > 0) onUpload?.(ids[0]); }}
+        onConfirm={(assets) => {
+          const picked = assets?.[0];
+          if (!picked) return;
+          onUpload?.(picked.url || picked);
+        }}
       />
       <div
         onMouseEnter={() => setHovered(true)}
@@ -1032,7 +1072,7 @@ function ImageViewModal({ open, imageUrl, onClose }) {
 }
 
 // Uploaded image card — interactive: hover highlights border, click toggles settled
-function ImageItem({ settled, imageUrl, onView, onSettledChange }) {
+function ImageItem({ settled, imageUrl, onView, onSettledChange, onDownload }) {
   const [hovered, setHovered] = useState(false);
 
   const borderColor = settled ? '#2DC3E1' : hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)';
@@ -1074,7 +1114,7 @@ function ImageItem({ settled, imageUrl, onView, onSettledChange }) {
               <path d="M10.667 2H13.333C13.701 2 14 2.298 14 2.667V5.333" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </IconBtn>
-          <IconBtn onClick={(e) => e.stopPropagation()}>
+          <IconBtn onClick={(e) => { e.stopPropagation(); onDownload?.(); }}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
               <path d="M8 2.667V10" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M5.333 7.333L8 10L10.667 7.333" stroke="#FFFFFFCC" strokeLinecap="round" strokeLinejoin="round" />
@@ -1112,14 +1152,6 @@ function RadioOption({ label, checked, onChange }) {
     </div>
   );
 }
-
-// Per-model upload limits
-const MODEL_MAX_IMAGES = {
-  'Doubao-Seed-2.0-Pro': 3,
-  'Doubao-Seed-1.6': 2,
-  'FLUX.1-dev': 1,
-  'Stable Diffusion XL': 1,
-};
 
 function RefImageItem({ url, onRemove }) {
   const [hovered, setHovered] = useState(false);
@@ -1176,20 +1208,29 @@ function RefImageUploadCard({ onLocalUpload, onAssetPick }) {
   );
 }
 
-function RefImageField({ maxImages = 3 }) {
+function RefImageField({ maxImages }) {
   const fileInputRef = useRef(null);
   const [refImages, setRefImages] = useState([]);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
 
-  const canAddMore = refImages.length < maxImages;
+  const hasLimit = Number.isFinite(maxImages);
+  const canAddMore = hasLimit ? refImages.length < maxImages : true;
 
   const handleFile = (file) => {
     const url = URL.createObjectURL(file);
-    setRefImages((prev) => [...prev, url].slice(0, maxImages));
+    setRefImages((prev) => {
+      const next = [...prev, url];
+      return hasLimit ? next.slice(0, maxImages) : next;
+    });
   };
 
-  const handleAssetConfirm = (ids) => {
-    // ids are real asset IDs — URL resolution handled by the data layer when integrated
+  const handleAssetConfirm = (assets) => {
+    const pickedUrls = (assets || []).map((asset) => asset?.url).filter(Boolean);
+    if (!pickedUrls.length) return;
+    setRefImages((prev) => {
+      const next = [...prev, ...pickedUrls];
+      return hasLimit ? next.slice(0, maxImages) : next;
+    });
   };
 
   return (
@@ -1209,7 +1250,9 @@ function RefImageField({ maxImages = 3 }) {
       />
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
         <span style={{ flex: 1, fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF99' }}>参考图</span>
-        <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF66' }}>{refImages.length}/{maxImages}</span>
+        {hasLimit ? (
+          <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF66' }}>{refImages.length}/{maxImages}</span>
+        ) : null}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'flex-start' }}>
         {refImages.map((url, i) => (
@@ -1230,23 +1273,31 @@ function RefImageField({ maxImages = 3 }) {
   );
 }
 
-function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCoverChange }) {
+function EditSubjectPanel({
+  projectId,
+  char,
+  tabLabel = '角色',
+  modelOptions = [],
+  onClose,
+  onCommit,
+  onCoverChange,
+}) {
   const [closeHovered, setCloseHovered] = useState(false);
   const [genHovered, setGenHovered] = useState(false);
   const [genPressed, setGenPressed] = useState(false);
   const [promptFocused, setPromptFocused] = useState(false);
   const [promptHovered, setPromptHovered] = useState(false);
-  const [promptText, setPromptText] = useState('一只雄性成年孟加拉虎，大型健壮体型，肩背宽厚，四肢粗壮，橘黄色短毛，黑色条纹较粗且分布稳定，右眼上方有一道浅色旧疤，颈部一圈深棕色较长鬃毛，头部较大，口鼻宽，尾巴中等长度，站姿平稳，角色设定图。');
+  const [promptText, setPromptText] = useState(char?.prompt || char?.desc || '');
   const [modelHovered, setModelHovered] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
-  const [selectedModel, setSelectedModel] = useState('Doubao-Seed-2.0-Pro');
+  const [selectedModel, setSelectedModel] = useState('');
   const [ratioHovered, setRatioHovered] = useState(false);
   const [ratioOpen, setRatioOpen] = useState(false);
-  const [selectedRatio, setSelectedRatio] = useState('2:1');
+  const [selectedRatio, setSelectedRatio] = useState('');
   const [qualityHovered, setQualityHovered] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
-  const [selectedQuality, setSelectedQuality] = useState('1K');
-  const [genMode, setGenMode] = useState('main');
+  const [selectedQuality, setSelectedQuality] = useState('');
+  const [genMode, setGenMode] = useState('');
   const [generatedImages, setGeneratedImages] = useState([]);
   const [viewImageUrl, setViewImageUrl] = useState(null);
   const [charName, setCharName] = useState(char?.name ?? '');
@@ -1258,6 +1309,52 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
 
   if (!char) return null;
 
+  useEffect(() => {
+    setCharName(char?.name ?? '');
+    setCharDesc(char?.desc ?? '');
+    setPromptText(char?.prompt || char?.desc || '');
+  }, [char]);
+
+  useEffect(() => {
+    if (modelOptions.length === 0) {
+      setSelectedModel('');
+      return;
+    }
+    if (!modelOptions.some((option) => option.value === selectedModel)) {
+      setSelectedModel('');
+    }
+  }, [modelOptions, selectedModel]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!projectId || !char?.id) {
+      setGeneratedImages([]);
+      return undefined;
+    }
+
+    apiGetSubjectImages(projectId, char.id)
+      .then((images) => {
+        if (cancelled) return;
+        setGeneratedImages(
+          images.map((image) => ({
+            id: image.id,
+            url: image.imageUrl,
+            settled: image.isPrimary,
+          })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGeneratedImages([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, char?.id]);
+
   const selectStyle = (hovered) => ({
     display: 'flex', alignItems: 'center', height: '36px', borderRadius: '8px', padding: '0 12px', gap: '8px',
     background: hovered ? '#222222' : '#1D1E1E',
@@ -1265,6 +1362,7 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
     outline: '1px solid #00000080', cursor: 'pointer',
     transition: 'background 100ms, border-color 100ms',
   });
+  const canGenerate = Boolean(selectedModel && selectedRatio && selectedQuality && genMode);
 
   return (
     <div
@@ -1390,20 +1488,20 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
             </div>
             {modelOpen && (
               <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, background: '#1D1E1E', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '4px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
-                {['Doubao-Seed-2.0-Pro', 'Doubao-Seed-1.6', 'FLUX.1-dev', 'Stable Diffusion XL'].map((opt) => (
+                {modelOptions.map((opt) => (
                   <div
-                    key={opt}
-                    onClick={() => { setSelectedModel(opt); setModelOpen(false); }}
+                    key={opt.value}
+                    onClick={() => { setSelectedModel(opt.value); setModelOpen(false); }}
                     style={{
                       padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontFamily: FONT, fontSize: '14px', lineHeight: '18px',
-                      color: selectedModel === opt ? '#2DC3E1' : '#FFFFFFCC',
-                      background: selectedModel === opt ? 'rgba(45,195,225,0.08)' : 'transparent',
+                      color: selectedModel === opt.value ? '#2DC3E1' : '#FFFFFFCC',
+                      background: selectedModel === opt.value ? 'rgba(45,195,225,0.08)' : 'transparent',
                       transition: 'background 80ms',
                     }}
-                    onMouseEnter={(e) => { if (selectedModel !== opt) e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = selectedModel === opt ? 'rgba(45,195,225,0.08)' : 'transparent'; }}
+                    onMouseEnter={(e) => { if (selectedModel !== opt.value) e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = selectedModel === opt.value ? 'rgba(45,195,225,0.08)' : 'transparent'; }}
                   >
-                    {opt}
+                    {opt.label}
                   </div>
                 ))}
               </div>
@@ -1479,7 +1577,7 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
           </div>
 
           {/* ref image */}
-          <RefImageField maxImages={MODEL_MAX_IMAGES[selectedModel] ?? 3} />
+          <RefImageField />
 
           {/* generation mode radio */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1498,22 +1596,49 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
           <div style={{ paddingBottom: '8px' }}>
             <button
               type="button"
+              disabled={!canGenerate}
               onMouseEnter={() => setGenHovered(true)}
               onMouseLeave={() => { setGenHovered(false); setGenPressed(false); }}
               onMouseDown={() => setGenPressed(true)}
               onMouseUp={() => setGenHovered(true)}
               onClick={async () => {
+                if (!projectId || !char?.id || !canGenerate) return;
                 const placeholder = `generated-${Date.now()}`;
                 setGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
-                const { imageUrl } = await apiGenerateSubjectImage(char.id, { model: selectedModel, referenceImages });
-                setGeneratedImages((prev) => prev.map((img) => img.id === placeholder ? { ...img, url: imageUrl, settled: true } : img));
+                try {
+                  const createdImage = await apiGenerateSubjectImage(projectId, char.id, {
+                    prompt: promptText,
+                    model: selectedModel,
+                    ratio: selectedRatio,
+                    resolution: selectedQuality,
+                    generationMode: genMode,
+                  });
+
+                  setGeneratedImages((prev) => [
+                    {
+                      id: createdImage.id,
+                      url: createdImage.imageUrl,
+                      settled: createdImage.isPrimary,
+                    },
+                    ...prev
+                      .filter((img) => img.id !== placeholder)
+                      .map((img) => ({ ...img, settled: createdImage.isPrimary ? false : img.settled })),
+                  ]);
+
+                  if (createdImage.isPrimary) {
+                    onCoverChange?.(createdImage.imageUrl);
+                  }
+                } catch (_error) {
+                  setGeneratedImages((prev) => prev.filter((img) => img.id !== placeholder));
+                }
               }}
               style={{
-                display: 'flex', alignItems: 'center', height: '36px', borderRadius: '8px', padding: '0 16px', gap: '4px', cursor: 'pointer', border: '1px solid rgba(255,255,255,0.2)',
+                display: 'flex', alignItems: 'center', height: '36px', borderRadius: '8px', padding: '0 16px', gap: '4px', cursor: canGenerate ? 'pointer' : 'default', border: '1px solid rgba(255,255,255,0.2)',
                 background: genPressed ? '#28AFCA' : genHovered ? '#35D4F5' : '#2DC3E1',
                 outline: '1px solid #00000080',
                 backgroundImage: 'linear-gradient(in oklab 107.51deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)',
                 transition: 'background 100ms',
+                opacity: canGenerate ? 1 : 0.5,
               }}
             >
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
@@ -1522,7 +1647,9 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
                 <path fillRule="evenodd" clipRule="evenodd" d="M4.333 8.667C4.886 8.667 5.333 8.219 5.333 7.667C5.333 7.114 4.886 6.667 4.333 6.667C3.781 6.667 3.333 7.114 3.333 7.667C3.333 8.219 3.781 8.667 4.333 8.667Z" fill="#090909" />
                 <path d="M1.856 13.463L5 10L6.667 11.333L8.667 9L14.131 13.463" stroke="#090909" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '18px', color: '#090909', whiteSpace: 'nowrap' }}>生成图片</span>
+              <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '18px', color: '#090909', whiteSpace: 'nowrap' }}>
+                {canGenerate ? '生成图片' : '请选择生成参数'}
+              </span>
             </button>
           </div>
         </div>
@@ -1530,32 +1657,31 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
         {/* right: image list */}
         <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
           <ImageViewModal open={!!viewImageUrl} imageUrl={viewImageUrl} onClose={() => setViewImageUrl(null)} />
-          {/* upload card always first */}
-          <ImageItemUpload
-            onUpload={(fileOrId) => {
-              if (typeof fileOrId !== 'string') {
-                const url = URL.createObjectURL(fileOrId);
-                setGeneratedImages((prev) => [{ url, settled: false, id: url }, ...prev]);
-              }
-            }}
-          />
           {generatedImages.map((img, i) => (
             <ImageItem
               key={img.id ?? img.url + i}
               imageUrl={img.url}
               settled={img.settled}
               onView={setViewImageUrl}
-              onSettledChange={(newSettled) => {
-                setGeneratedImages((prev) => {
-                  const next = prev.map((item, idx) =>
-                    idx === i
-                      ? { ...item, settled: newSettled }
-                      : { ...item, settled: newSettled ? false : item.settled }
-                  );
-                  const settledImg = next.find((item) => item.settled);
-                  onCoverChange?.(settledImg?.url ?? null);
-                  return next;
-                });
+              onDownload={async () => {
+                if (!projectId || !char?.id || !img.id) return;
+                await apiDownloadSubjectImage(
+                  projectId,
+                  char.id,
+                  img.id,
+                  `${char.name || 'subject'}-${img.id}.png`,
+                );
+              }}
+              onSettledChange={async (newSettled) => {
+                if (!newSettled || !projectId || !char?.id || !img.id) return;
+
+                const primaryImage = await apiSetPrimarySubjectImage(projectId, char.id, img.id);
+                setGeneratedImages((prev) => prev.map((item) => ({
+                  ...item,
+                  url: item.id === primaryImage.id ? primaryImage.imageUrl : item.url,
+                  settled: item.id === primaryImage.id,
+                })));
+                onCoverChange?.(primaryImage.imageUrl);
               }}
             />
           ))}
@@ -1567,7 +1693,38 @@ function EditSubjectPanel({ char, tabLabel = '角色', onClose, onCommit, onCove
 
 // ── Main export ────────────────────────────────────────────────────────────
 
-export default function SubjectPage({ projectName = '两只老虎的奇遇', onBack, onUnlockStep, onStartStoryboard, initialTab = 'char', chars: externalChars, onCharsChange, scenes: externalScenes, onScenesChange, props: externalProps, onPropsChange }) {
+function upsertSubject(list, nextSubject) {
+  return [...list.filter((item) => item.id !== nextSubject.id), nextSubject];
+}
+
+function removeSubject(list, subjectId) {
+  return list.filter((item) => item.id !== subjectId);
+}
+
+function normalizeEpisodeOption(episode) {
+  return {
+    id: episode?.id || '',
+    title: episode?.title || '',
+    label: episode?.label || episode?.title || '',
+  };
+}
+
+export default function SubjectPage({
+  projectId,
+  projectName = '',
+  onBack,
+  onUnlockStep,
+  onStartStoryboard,
+  initialTab = 'char',
+  episodes: externalEpisodes = [],
+  selectedEpisodeId,
+  chars: externalChars,
+  onCharsChange,
+  scenes: externalScenes,
+  onScenesChange,
+  props: externalProps,
+  onPropsChange,
+}) {
   const [activeTab, setActiveTab] = useState(initialTab);
   const [episodes, setEpisodes] = useState([]);
   const [activeEpisode, setActiveEpisode] = useState('');
@@ -1576,7 +1733,7 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
   const [selectedScene, setSelectedScene] = useState(null);
   const [selectedProp, setSelectedProp] = useState(null);
   const [voiceModalChar, setVoiceModalChar] = useState(null);
-  const [internalChars, setInternalChars] = useState(INITIAL_CHARS);
+  const [internalChars, setInternalChars] = useState([]);
   const chars = (externalChars !== undefined && externalChars !== null) ? externalChars : internalChars;
   function setChars(updater) {
     const next = typeof updater === 'function' ? updater(chars) : updater;
@@ -1597,24 +1754,149 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
     setInternalProps(next);
     onPropsChange?.(next);
   }
-  const [charVoices, setCharVoices] = useState(() =>
-    Object.fromEntries(INITIAL_CHARS.map((c) => [c.id, c.voice]))
-  );
+  const [charVoices, setCharVoices] = useState({});
+  const [modelOptions, setModelOptions] = useState([]);
+  const [voiceOptions, setVoiceOptions] = useState([]);
 
   useEffect(() => {
-    apiGetEpisodes().then((list) => {
-      setEpisodes(list);
-      setActiveEpisode((prev) => prev || list[0] || '');
-    });
+    let cancelled = false;
+
+    if (!projectId) return undefined;
+
+    apiGetModels()
+      .then((list) => {
+        if (!cancelled) {
+          setModelOptions(list);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setModelOptions([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    apiGetVoices()
+      .then((list) => {
+        if (!cancelled) {
+          setVoiceOptions(list.filter((voice) => voice.voiceId && voice.name));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVoiceOptions([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // 初始化时把内部默认数据同步给父组件（仅当父组件尚未持有数据时）
   useEffect(() => {
-    if (externalChars === null || externalChars === undefined) onCharsChange?.(INITIAL_CHARS);
-    if (externalScenes === null || externalScenes === undefined) onScenesChange?.([]);
-    if (externalProps === null || externalProps === undefined) onPropsChange?.([]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const nextEpisodes = Array.isArray(externalEpisodes)
+      ? externalEpisodes.map(normalizeEpisodeOption).filter((episode) => episode.id)
+      : [];
+
+    if (nextEpisodes.length > 0) {
+      setEpisodes(nextEpisodes);
+      return;
+    }
+
+    let cancelled = false;
+
+    if (!projectId) {
+      setEpisodes([]);
+      return undefined;
+    }
+
+    apiGetEpisodes(projectId)
+      .then((list) => {
+        if (!cancelled) {
+          setEpisodes(list.map(normalizeEpisodeOption));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEpisodes([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, externalEpisodes]);
+
+  useEffect(() => {
+    if (selectedEpisodeId && episodes.some((episode) => episode.id === selectedEpisodeId)) {
+      setActiveEpisode(selectedEpisodeId);
+      return;
+    }
+
+    if (!activeEpisode && episodes.length > 0) {
+      setActiveEpisode(episodes[0].id);
+      return;
+    }
+
+    if (activeEpisode && episodes.length > 0 && !episodes.some((episode) => episode.id === activeEpisode)) {
+      setActiveEpisode(episodes[0].id);
+    }
+  }, [selectedEpisodeId, episodes, activeEpisode]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!projectId) {
+      setChars([]);
+      setScenes([]);
+      setProps([]);
+      return undefined;
+    }
+
+    Promise.all([
+      apiGetSubjects(projectId, { type: 'char', episodeId: activeEpisode || undefined }),
+      apiGetSubjects(projectId, { type: 'scene', episodeId: activeEpisode || undefined }),
+      apiGetSubjects(projectId, { type: 'prop', episodeId: activeEpisode || undefined }),
+    ])
+      .then(([charList, sceneList, propList]) => {
+        if (cancelled) return;
+        setChars(charList);
+        setScenes(sceneList);
+        setProps(propList);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setChars([]);
+        setScenes([]);
+        setProps([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, activeEpisode]);
+
+  useEffect(() => {
+    setSelectedChar(null);
+    setSelectedScene(null);
+    setSelectedProp(null);
+  }, [activeEpisode]);
+
+  useEffect(() => {
+    setCharVoices(Object.fromEntries(chars.map((char) => [char.id, char.voiceId || null])));
+  }, [chars]);
+
+  const resolveVoiceLabel = (voiceId) => {
+    if (!voiceId) return '';
+    return voiceOptions.find((voice) => voice.voiceId === voiceId || voice.id === voiceId)?.name || '';
+  };
 
   const counts = {
     char: chars.length,
@@ -1623,20 +1905,62 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
   };
 
   const handleAdd = async () => {
-    const type = activeTab; // 'char' | 'scene' | 'prop'
-    const { id } = await apiCreateSubject(type, { name: '待定', desc: '待定' });
+    if (!projectId) return;
+
+    const createdSubject = await apiCreateSubject(projectId, activeTab, {
+      episodeId: activeEpisode || null,
+      isGlobal: !activeEpisode,
+    });
+
     if (activeTab === 'char') {
-      setChars((prev) => [...prev, { id, name: '待定', desc: '待定', imageUrl: null, voice: null }]);
+      setChars((prev) => [...prev, createdSubject]);
+      setSelectedChar(createdSubject);
     } else if (activeTab === 'scene') {
-      setScenes((prev) => [...prev, { id, name: '待定', desc: '待定', imageUrl: null }]);
+      setScenes((prev) => [...prev, createdSubject]);
+      setSelectedScene(createdSubject);
     } else if (activeTab === 'prop') {
-      setProps((prev) => [...prev, { id, name: '待定', desc: '待定', imageUrl: null }]);
+      setProps((prev) => [...prev, createdSubject]);
+      setSelectedProp(createdSubject);
     }
   };
 
   useEffect(() => {
-    if (chars.length > 0) onUnlockStep?.('subject');
-  }, [chars.length]);
+    if (chars.length + scenes.length + props.length > 0) onUnlockStep?.('subject');
+  }, [chars.length, scenes.length, props.length, onUnlockStep]);
+
+  async function handleDeleteSubject(type, subject) {
+    if (!projectId || !subject?.id) return;
+
+    await apiDeleteSubject(projectId, subject.id);
+
+    if (type === 'char') {
+      setChars((prev) => removeSubject(prev, subject.id));
+      if (selectedChar?.id === subject.id) setSelectedChar(null);
+    } else if (type === 'scene') {
+      setScenes((prev) => removeSubject(prev, subject.id));
+      if (selectedScene?.id === subject.id) setSelectedScene(null);
+    } else if (type === 'prop') {
+      setProps((prev) => removeSubject(prev, subject.id));
+      if (selectedProp?.id === subject.id) setSelectedProp(null);
+    }
+  }
+
+  async function handleUpdateSubject(type, subjectId, data) {
+    if (!projectId || !subjectId) return;
+
+    const updatedSubject = await apiUpdateSubject(projectId, subjectId, data);
+
+    if (type === 'char') {
+      setChars((prev) => upsertSubject(prev, updatedSubject));
+      if (selectedChar?.id === subjectId) setSelectedChar(updatedSubject);
+    } else if (type === 'scene') {
+      setScenes((prev) => upsertSubject(prev, updatedSubject));
+      if (selectedScene?.id === subjectId) setSelectedScene(updatedSubject);
+    } else if (type === 'prop') {
+      setProps((prev) => upsertSubject(prev, updatedSubject));
+      if (selectedProp?.id === subjectId) setSelectedProp(updatedSubject);
+    }
+  }
 
   return (
     <div
@@ -1653,6 +1977,9 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
     >
       <Toolbar
         projectName={projectName}
+        episodes={episodes}
+        activeEpisode={activeEpisode}
+        onEpisodeChange={setActiveEpisode}
         onBack={onBack}
         addLabel={`添加${TABS.find((t) => t.key === activeTab)?.label ?? '主体'}`}
         onAddChar={handleAdd}
@@ -1683,9 +2010,10 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
             name={char.name}
             desc={char.desc}
             imageUrl={char.imageUrl}
-            voice={charVoices[char.id]}
-            onVoiceClick={() => setVoiceModalChar(char)}
+            voice={resolveVoiceLabel(charVoices[char.id])}
+            onVoiceClick={voiceOptions.length > 0 ? () => setVoiceModalChar(char) : undefined}
             onClick={() => setSelectedChar(char)}
+            onDelete={() => handleDeleteSubject('char', char)}
           />
         ))}
         {activeTab === 'char' && <AddCard onClick={handleAdd} />}
@@ -1696,6 +2024,7 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
             desc={scene.desc}
             imageUrl={scene.imageUrl}
             onClick={() => setSelectedScene(scene)}
+            onDelete={() => handleDeleteSubject('scene', scene)}
           />
         ))}
         {activeTab === 'scene' && <AddCard onClick={handleAdd} />}
@@ -1706,6 +2035,7 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
             desc={prop.desc}
             imageUrl={prop.imageUrl}
             onClick={() => setSelectedProp(prop)}
+            onDelete={() => handleDeleteSubject('prop', prop)}
           />
         ))}
         {activeTab === 'prop' && <AddCard onClick={handleAdd} />}
@@ -1715,62 +2045,50 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
       {selectedChar && (
         <EditSubjectPanel
           key={selectedChar.id}
+          projectId={projectId}
           char={selectedChar}
           tabLabel="角色"
+          modelOptions={modelOptions}
           onClose={() => setSelectedChar(null)}
-          onCommit={(name, desc) => {
-            setChars((prev) => prev.map((c) => c.id === selectedChar.id ? { ...c, name, desc } : c));
-            setSelectedChar((prev) => ({ ...prev, name, desc }));
-            apiUpdateSubject(selectedChar.id, { name, desc });
-          }}
-          onCoverChange={(imageUrl) => {
-            setChars((prev) => prev.map((c) => c.id === selectedChar.id ? { ...c, imageUrl } : c));
-            apiUpdateSubject(selectedChar.id, { imageUrl });
-          }}
+          onCommit={(name, desc) => handleUpdateSubject('char', selectedChar.id, { name, desc })}
+          onCoverChange={(imageUrl) => handleUpdateSubject('char', selectedChar.id, { imageUrl })}
         />
       )}
       {selectedScene && (
         <EditSubjectPanel
           key={selectedScene.id}
+          projectId={projectId}
           char={selectedScene}
           tabLabel="场景"
+          modelOptions={modelOptions}
           onClose={() => setSelectedScene(null)}
-          onCommit={(name, desc) => {
-            setScenes((prev) => prev.map((s) => s.id === selectedScene.id ? { ...s, name, desc } : s));
-            setSelectedScene((prev) => ({ ...prev, name, desc }));
-            apiUpdateSubject(selectedScene.id, { name, desc });
-          }}
-          onCoverChange={(imageUrl) => {
-            setScenes((prev) => prev.map((s) => s.id === selectedScene.id ? { ...s, imageUrl } : s));
-            apiUpdateSubject(selectedScene.id, { imageUrl });
-          }}
+          onCommit={(name, desc) => handleUpdateSubject('scene', selectedScene.id, { name, desc })}
+          onCoverChange={(imageUrl) => handleUpdateSubject('scene', selectedScene.id, { imageUrl })}
         />
       )}
       {selectedProp && (
         <EditSubjectPanel
           key={selectedProp.id}
+          projectId={projectId}
           char={selectedProp}
           tabLabel="道具"
+          modelOptions={modelOptions}
           onClose={() => setSelectedProp(null)}
-          onCommit={(name, desc) => {
-            setProps((prev) => prev.map((p) => p.id === selectedProp.id ? { ...p, name, desc } : p));
-            setSelectedProp((prev) => ({ ...prev, name, desc }));
-            apiUpdateSubject(selectedProp.id, { name, desc });
-          }}
-          onCoverChange={(imageUrl) => {
-            setProps((prev) => prev.map((p) => p.id === selectedProp.id ? { ...p, imageUrl } : p));
-            apiUpdateSubject(selectedProp.id, { imageUrl });
-          }}
+          onCommit={(name, desc) => handleUpdateSubject('prop', selectedProp.id, { name, desc })}
+          onCoverChange={(imageUrl) => handleUpdateSubject('prop', selectedProp.id, { imageUrl })}
         />
       )}
 
       {/* voice select modal */}
-      {voiceModalChar && (
+      {voiceModalChar && voiceOptions.length > 0 && (
         <VoiceSelectModal
           open
           currentVoice={charVoices[voiceModalChar.id]}
+          voices={voiceOptions}
           onClose={() => setVoiceModalChar(null)}
-          onConfirm={(v) => {
+          onConfirm={async (v) => {
+            if (!projectId) return;
+            await handleUpdateSubject('char', voiceModalChar.id, { voiceId: v });
             setCharVoices((prev) => ({ ...prev, [voiceModalChar.id]: v }));
             setVoiceModalChar(null);
           }}
@@ -1780,7 +2098,11 @@ export default function SubjectPage({ projectName = '两只老虎的奇遇', onB
       <BatchGenerateModal
         open={batchGenOpen}
         onClose={() => setBatchGenOpen(false)}
-        onConfirm={(params) => apiBatchGenerate(params)}
+        models={modelOptions}
+        onConfirm={(params) => apiBatchGenerate(projectId, {
+          ...params,
+          subjectIds: (activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props).map((item) => item.id),
+        })}
       />
     </div>
   );

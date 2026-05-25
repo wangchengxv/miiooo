@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { PulsingBorder } from '@paper-design/shaders-react';
 import bgImage from '../assets/home-bg.png';
-import { apiCreateProject, apiGetProjects } from '../api/project';
-import { apiGetCurrentUser, apiGetNotifications } from '../api/user';
+import { apiCreateProject, apiDeleteProject, apiGetProjects, apiUpdateProject } from '../api/project';
+import {
+  apiGetCurrentUser,
+  apiGetNotifications,
+  apiGetNotificationUnreadCount,
+  apiMarkAllNotificationsRead,
+  apiMarkNotificationRead,
+} from '../api/user';
 import PrimaryNav from '../components/PrimaryNav';
 import LoginModal from '../components/LoginModal';
 import ApiConfigModal from '../components/ApiConfigModal';
@@ -14,55 +20,27 @@ import GlobalSettings from './GlobalSettings';
 import SubjectPage from './SubjectPage';
 import StoryboardPage from './StoryboardPage';
 import AssetsPage from './AssetsPage';
+import CreationPage from './CreationPage';
 
 const ICON_STYLE = { flexShrink: '0' };
 
 const MAX_NOTIFICATION_ITEMS = 5;
+const CREATION_MANUAL_URL = 'https://example.com/miioo-creation-manual';
+const MENU_LINK_PLACEHOLDER_PATH = '/menu-link-placeholder.html';
 
-const NOTIFICATION_ITEMS = [
-  {
-    id: 'n1',
-    title: '系统通知',
-    content: '你的项目《海上残响》已完成自动保存，可以继续编辑。',
-    time: '3小时前',
-    unread: true,
-  },
-  {
-    id: 'n2',
-    title: '创作提醒',
-    content: '分镜草稿已生成完成，去时间轴里继续细化镜头。',
-    time: '昨天',
-    unread: true,
-  },
-  {
-    id: 'n3',
-    title: '协作动态',
-    content: '林渡在《晨雾码头》里留下了 2 条批注。',
-    time: '昨天',
-    unread: false,
-  },
-  {
-    id: 'n4',
-    title: '系统通知',
-    content: '你收藏的参考镜头包已同步到资产中心。',
-    time: '2天前',
-    unread: false,
-  },
-  {
-    id: 'n5',
-    title: '创作提醒',
-    content: '角色设定页检测到可复用的风格提示词。',
-    time: '2天前',
-    unread: false,
-  },
-  {
-    id: 'n6',
-    title: '系统通知',
-    content: '新一轮模型能力更新已开放体验。',
-    time: '3天前',
-    unread: false,
-  },
+const MENU_LINK_ITEMS = [
+  { label: '操作手册', slug: 'operation-manual' },
+  { label: '更新日志', slug: 'release-notes' },
+  { label: '用户协议', slug: 'user-agreement' },
+  { label: '隐私政策', slug: 'privacy-policy' },
+  { label: '商务合作', slug: 'business-cooperation' },
+  { label: '关于我们', slug: 'about-us' },
 ];
+
+function buildMenuPlaceholderHref({ label, slug }) {
+  const params = new URLSearchParams({ title: label, slug });
+  return `${MENU_LINK_PLACEHOLDER_PATH}?${params.toString()}`;
+}
 
 const NAV_ITEMS = [
   {
@@ -115,18 +93,21 @@ const NAV_ITEMS = [
   },
 ];
 
-function MenuPopupItem({ label }) {
+function MenuPopupItem({ label, href }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
 
   return (
-    <button
-      type="button"
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
       className="flex items-center gap-1 w-full rounded-md border-0 bg-transparent text-left cursor-pointer"
       style={{
         padding: '8px 12px',
         backgroundColor: pressed ? '#FFFFFF14' : hovered ? '#FFFFFF0D' : 'transparent',
         transition: 'background-color 120ms ease, color 120ms ease',
+        textDecoration: 'none',
       }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
@@ -142,7 +123,7 @@ function MenuPopupItem({ label }) {
       >
         {label}
       </div>
-    </button>
+    </a>
   );
 }
 
@@ -184,17 +165,20 @@ function NotificationEmptyIcon() {
   );
 }
 
-function NotificationEmptyState() {
+function NotificationEmptyState({
+  title = '暂无通知',
+  description = '新的系统消息和创作提醒会显示在这里',
+}) {
   return (
     <div className="notification-empty-state">
       <div className="notification-empty-icon-wrap">
         <NotificationEmptyIcon />
       </div>
       <div className="font-['AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] font-medium text-base/5 text-white">
-        暂无通知
+        {title}
       </div>
       <div className="max-w-[220px] text-center font-['AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] text-sm/5 text-[#FFFFFF99]">
-        新的系统消息和创作提醒会显示在这里
+        {description}
       </div>
     </div>
   );
@@ -295,7 +279,53 @@ function NotificationCard({ item, onOpenDetail }) {
   );
 }
 
-function NotificationPopup({ items, onClose, anchorLeft }) {
+function NotificationNavIcon({ unreadCount = 0 }) {
+  const displayCount = unreadCount > 99 ? '99+' : String(unreadCount);
+
+  return (
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={ICON_STYLE}>
+        <path d="M3.8 12.2H3.3V12.7H3.8V12.2ZM12.2 12.2V12.7H12.7V12.2H12.2ZM2 11.7C1.724 11.7 1.5 11.924 1.5 12.2C1.5 12.476 1.724 12.7 2 12.7V12.2V11.7ZM14 12.7C14.276 12.7 14.5 12.476 14.5 12.2C14.5 11.924 14.276 11.7 14 11.7V12.2V12.7ZM9.5 12.2H10C10 11.924 9.776 11.7 9.5 11.7V12.2ZM6.5 12.2V11.7C6.224 11.7 6 11.924 6 12.2H6.5ZM8 2V1.5C5.404 1.5 3.3 3.604 3.3 6.2H3.8H4.3C4.3 4.157 5.957 2.5 8 2.5V2ZM3.8 6.2H3.3V12.2H3.8H4.3V6.2H3.8ZM3.8 12.2V12.7H12.2V12.2V11.7H3.8V12.2ZM12.2 12.2H12.7V6.2H12.2H11.7V12.2H12.2ZM12.2 6.2H12.7C12.7 3.604 10.596 1.5 8 1.5V2V2.5C10.043 2.5 11.7 4.157 11.7 6.2H12.2ZM2 12.2V12.7H14V12.2V11.7H2V12.2ZM8 14V14.5C9.105 14.5 10 13.605 10 12.5H9.5H9C9 13.052 8.552 13.5 8 13.5V14ZM9.5 12.5H10V12.2H9.5H9V12.5H9.5ZM9.5 12.2V11.7H6.5V12.2V12.7H9.5V12.2ZM6.5 12.2H6V12.5H6.5H7V12.2H6.5ZM6.5 12.5H6C6 13.605 6.895 14.5 8 14.5V14V13.5C7.448 13.5 7 13.052 7 12.5H6.5Z" fill="#FFFFFF" />
+      </svg>
+      {unreadCount > 0 && (
+        <span
+          className="pointer-events-none"
+          style={{
+            position: 'absolute',
+            top: -6,
+            right: -9,
+            minWidth: 14,
+            height: 14,
+            padding: '0 4px',
+            borderRadius: 999,
+            backgroundColor: '#F75F5F',
+            color: '#FFFFFF',
+            fontSize: 9,
+            lineHeight: '14px',
+            textAlign: 'center',
+            fontFamily: "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif",
+            fontWeight: 500,
+            boxShadow: '0 0 0 1px rgba(9,9,9,0.9)',
+          }}
+        >
+          {displayCount}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function NotificationPopup({
+  items,
+  unreadCount,
+  isLoading,
+  errorMessage,
+  markAllPending,
+  onClose,
+  onOpenItem,
+  onMarkAllRead,
+  anchorLeft,
+}) {
   const [closeHovered, setCloseHovered] = useState(false);
   const [closePressed, setClosePressed] = useState(false);
   const [isScrolling, setIsScrolling] = useState(false);
@@ -321,6 +351,13 @@ function NotificationPopup({ items, onClose, anchorLeft }) {
     }, 480);
   };
 
+  const handleOpenDetail = async (item) => {
+    if (!item) return;
+    const nextDetailItem = item.unread ? { ...item, unread: false } : item;
+    setDetailItem(nextDetailItem);
+    await onOpenItem?.(item);
+  };
+
   return (
     <>
       {detailItem && (
@@ -331,33 +368,55 @@ function NotificationPopup({ items, onClose, anchorLeft }) {
           <div className="font-['AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif] font-medium text-base/5 text-white">
             消息中心
           </div>
-          <button
-            type="button"
-            className="notification-close"
-            data-hovered={closeHovered}
-            data-pressed={closePressed}
-            onClick={onClose}
-            onMouseEnter={() => setCloseHovered(true)}
-            onMouseLeave={() => {
-              setCloseHovered(false);
-              setClosePressed(false);
-            }}
-            onMouseDown={() => setClosePressed(true)}
-            onMouseUp={() => setClosePressed(false)}
-            aria-label="关闭消息中心"
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-              <path d="M3.5 3.5L10.5 10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              <path d="M10.5 3.5L3.5 10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-            </svg>
-          </button>
+          <div className="flex items-center gap-2">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                className="border-0 bg-transparent p-0 text-xs/4 text-[#2DC3E1] disabled:text-[#FFFFFF40]"
+                onClick={onMarkAllRead}
+                disabled={markAllPending}
+              >
+                {markAllPending ? '处理中...' : '全部已读'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="notification-close"
+              data-hovered={closeHovered}
+              data-pressed={closePressed}
+              onClick={onClose}
+              onMouseEnter={() => setCloseHovered(true)}
+              onMouseLeave={() => {
+                setCloseHovered(false);
+                setClosePressed(false);
+              }}
+              onMouseDown={() => setClosePressed(true)}
+              onMouseUp={() => setClosePressed(false)}
+              aria-label="关闭消息中心"
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M3.5 3.5L10.5 10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                <path d="M10.5 3.5L3.5 10.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
-        {isEmpty ? (
+        {isLoading ? (
+          <NotificationEmptyState
+            title="通知加载中"
+            description="正在同步你的系统消息和任务提醒，请稍候"
+          />
+        ) : errorMessage ? (
+          <NotificationEmptyState
+            title="通知加载失败"
+            description={errorMessage}
+          />
+        ) : isEmpty ? (
           <NotificationEmptyState />
         ) : (
           <div className="notification-popup-list" data-scrolling={isScrolling} onScroll={handleListScroll} role="list">
             {visibleItems.map((item) => (
-              <NotificationCard key={item.id} item={item} onOpenDetail={() => setDetailItem(item)} />
+              <NotificationCard key={item.id} item={item} onOpenDetail={() => handleOpenDetail(item)} />
             ))}
           </div>
         )}
@@ -390,12 +449,8 @@ const BOTTOM_NAV_ITEMS = [
     key: 'notifications',
     label: '通知',
     tooltip: '通知',
-    popup: ({ close, anchorLeft }) => <NotificationPopup items={NOTIFICATION_ITEMS} onClose={close} anchorLeft={anchorLeft} />,
-    icon: (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={ICON_STYLE}>
-        <path d="M3.8 12.2H3.3V12.7H3.8V12.2ZM12.2 12.2V12.7H12.7V12.2H12.2ZM2 11.7C1.724 11.7 1.5 11.924 1.5 12.2C1.5 12.476 1.724 12.7 2 12.7V12.2V11.7ZM14 12.7C14.276 12.7 14.5 12.476 14.5 12.2C14.5 11.924 14.276 11.7 14 11.7V12.2V12.7ZM9.5 12.2H10C10 11.924 9.776 11.7 9.5 11.7V12.2ZM6.5 12.2V11.7C6.224 11.7 6 11.924 6 12.2H6.5ZM8 2V1.5C5.404 1.5 3.3 3.604 3.3 6.2H3.8H4.3C4.3 4.157 5.957 2.5 8 2.5V2ZM3.8 6.2H3.3V12.2H3.8H4.3V6.2H3.8ZM3.8 12.2V12.7H12.2V12.2V11.7H3.8V12.2ZM12.2 12.2H12.7V6.2H12.2H11.7V12.2H12.2ZM12.2 6.2H12.7C12.7 3.604 10.596 1.5 8 1.5V2V2.5C10.043 2.5 11.7 4.157 11.7 6.2H12.2ZM2 12.2V12.7H14V12.2V11.7H2V12.2ZM8 14V14.5C9.105 14.5 10 13.605 10 12.5H9.5H9C9 13.052 8.552 13.5 8 13.5V14ZM9.5 12.5H10V12.2H9.5H9V12.5H9.5ZM9.5 12.2V11.7H6.5V12.2V12.7H9.5V12.2ZM6.5 12.2H6V12.5H6.5H7V12.2H6.5ZM6.5 12.5H6C6 13.605 6.895 14.5 8 14.5V14V13.5C7.448 13.5 7 13.052 7 12.5H6.5Z" fill="#FFFFFF" />
-      </svg>
-    ),
+    popup: ({ close, anchorLeft }) => <NotificationPopup items={[]} onClose={close} anchorLeft={anchorLeft} />,
+    icon: <NotificationNavIcon />,
   },
   {
     key: 'api',
@@ -412,10 +467,14 @@ const BOTTOM_NAV_ITEMS = [
     key: 'menu',
     label: '菜单',
     tooltip: '更多选项',
-    popup: ({ close, anchorLeft }) => (
+    popup: () => (
       <div className="flex flex-col items-start w-max rounded-lg absolute left-10 bottom-0 [box-shadow:#00000066_0px_4px_16px] bg-[#161616] border border-solid border-[#FFFFFF0D] p-1" style={{ zIndex: 50 }}>
-        {['操作手册', '更新日志', '用户协议', '隐私政策', '商务合作', '关于我们'].map((label) => (
-          <MenuPopupItem key={label} label={label} />
+        {MENU_LINK_ITEMS.map((item) => (
+          <MenuPopupItem
+            key={item.slug}
+            label={item.label}
+            href={buildMenuPlaceholderHref(item)}
+          />
         ))}
       </div>
     ),
@@ -462,11 +521,16 @@ function CreationManualButton() {
   const [pressed, setPressed] = useState(false);
 
   const showDefault = !hovered || pressed;
+  const handleClick = () => {
+    if (typeof window === 'undefined' || !CREATION_MANUAL_URL) return;
+    window.open(CREATION_MANUAL_URL, '_blank', 'noopener,noreferrer');
+  };
 
   return (
     <button
       type="button"
       className="flex items-center rounded-[7px] gap-1 h-9 py-0 bg-transparent border-0 cursor-pointer"
+      onClick={handleClick}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); setPressed(false); }}
       onMouseDown={() => setPressed(true)}
@@ -753,7 +817,7 @@ const STEP_TABS = [
   },
 ];
 
-function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, onLoginClick, onLogout, onOpenProfile }) {
+function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, onLoginClick, onLogout, onOpenProfile, currentUser }) {
   return (
     <div className="[font-synthesis:none] flex items-center justify-between gap-[37px] self-stretch h-[60px] relative shrink-0 antialiased px-24">
       {/* Logo */}
@@ -777,10 +841,11 @@ function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, 
         <CreationManualButton />
         {isLoggedIn ? (
           <AccountMenu
-            userName={currentUser.name ?? ''}
-            userId={currentUser.id ?? ''}
-            phone={currentUser.phone ?? ''}
-            wechat={currentUser.wechat ?? ''}
+            userName={currentUser?.name ?? ''}
+            userId={currentUser?.id ?? ''}
+            phone={currentUser?.phone ?? ''}
+            wechat={currentUser?.wechat ?? ''}
+            avatarUrl={currentUser?.avatarUrl ?? null}
             onLogout={onLogout}
             onOpenProfile={onOpenProfile}
           />
@@ -887,22 +952,163 @@ export default function Home({ onProjectCreated }) {
   const [sharedScenes, setSharedScenes] = useState(null);
   const [sharedProps, setSharedProps] = useState(null);
   const [scriptEpisodes, setScriptEpisodes] = useState([]);
+  const [scriptSelectedEpisodeId, setScriptSelectedEpisodeId] = useState(null);
   const [scriptPhase, setScriptPhase] = useState('initial');
   const [scriptHasStarted, setScriptHasStarted] = useState(false);
-  const [scriptContent, setScriptContent] = useState('');
-  const [scriptDraftContent, setScriptDraftContent] = useState('');
   const [scriptStreamingIndex, setScriptStreamingIndex] = useState(0);
   const [episodeStatuses, setEpisodeStatuses] = useState({});
   // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
   const [unlockedSteps, setUnlockedSteps] = useState(new Set());
   const [currentUser, setCurrentUser] = useState({});
   const [notifications, setNotifications] = useState([]);
+  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
+  const [notificationLoading, setNotificationLoading] = useState(false);
+  const [notificationError, setNotificationError] = useState('');
+  const [markAllNotificationsPending, setMarkAllNotificationsPending] = useState(false);
+  const pendingLoginActionRef = useRef(null);
+
+  const loadProjects = async () => {
+    try {
+      const nextProjects = await apiGetProjects();
+      setProjects(nextProjects);
+      return nextProjects;
+    } catch (error) {
+      console.error('加载项目列表失败', error);
+      setProjects([]);
+      return [];
+    }
+  };
+
+  const loadNotifications = async () => {
+    setNotificationLoading(true);
+    setNotificationError('');
+
+    try {
+      const [nextNotifications, nextUnreadCount] = await Promise.all([
+        apiGetNotifications(),
+        apiGetNotificationUnreadCount(),
+      ]);
+      setNotifications(nextNotifications);
+      setNotificationUnreadCount(nextUnreadCount);
+      return nextNotifications;
+    } catch (error) {
+      console.error('加载通知失败', error);
+      setNotifications([]);
+      setNotificationUnreadCount(0);
+      setNotificationError(error?.message || '通知同步失败，请稍后重试');
+      return [];
+    } finally {
+      setNotificationLoading(false);
+    }
+  };
+
+  const openLoginModal = () => {
+    pendingLoginActionRef.current = null;
+    setLoginOpen(true);
+  };
+
+  const promptLoginForAction = (action) => {
+    pendingLoginActionRef.current = action;
+    setLoginOpen(true);
+  };
+
+  const runPendingLoginAction = () => {
+    const pendingAction = pendingLoginActionRef.current;
+    pendingLoginActionRef.current = null;
+    pendingAction?.();
+  };
+
+  const navigateToPrimaryPage = (key) => {
+    setActiveKey(key);
+    setActiveProject(null);
+  };
+
+  const requireLogin = (action) => {
+    if (isLoggedIn) {
+      action?.();
+      return true;
+    }
+
+    promptLoginForAction(action);
+    return false;
+  };
+
+  const openNewProjectWithAuth = () => {
+    requireLogin(() => {
+      setActiveKey('project');
+      setNewProjectOpen(true);
+    });
+  };
 
   useEffect(() => {
-    apiGetProjects().then(setProjects);
-    apiGetCurrentUser().then(setCurrentUser);
-    apiGetNotifications().then(setNotifications);
+    const initializeHome = async () => {
+      const user = await hydrateSession();
+      if (user) {
+        await loadProjects();
+      } else {
+        setProjects([]);
+      }
+    };
+
+    initializeHome();
   }, []);
+
+  const hydrateSession = async () => {
+    try {
+      const user = await apiGetCurrentUser();
+      if (!user) {
+        setIsLoggedIn(false);
+        setCurrentUser({});
+        setNotifications([]);
+        setNotificationUnreadCount(0);
+        setNotificationError('');
+        setApiConfigured(false);
+        setProjects([]);
+        return null;
+      }
+
+      setIsLoggedIn(true);
+      setCurrentUser(user);
+      setApiConfigured(Boolean(user.hasApiConfigured));
+      await loadNotifications();
+      return user;
+    } catch (error) {
+      console.error('恢复登录态失败', error);
+      setIsLoggedIn(false);
+      setCurrentUser({});
+      setNotifications([]);
+      setNotificationUnreadCount(0);
+      setNotificationError('');
+      setApiConfigured(false);
+      setProjects([]);
+      return null;
+    }
+  };
+
+  const handleLogout = () => {
+    setIsLoggedIn(false);
+    setCurrentUser({});
+    setNotifications([]);
+    setNotificationUnreadCount(0);
+    setNotificationError('');
+    setApiConfigured(false);
+    setProjects([]);
+    setActiveProject(null);
+    setActiveKey('home');
+    setBottomActiveKey(null);
+    setApiConfigOpen(false);
+    setNewProjectOpen(false);
+    pendingLoginActionRef.current = null;
+  };
+
+  const handleProfileSaved = (nextUser) => {
+    if (!nextUser) return;
+    const definedEntries = Object.entries(nextUser).filter(([, value]) => value !== undefined);
+    setCurrentUser((prev) => ({
+      ...prev,
+      ...Object.fromEntries(definedEntries),
+    }));
+  };
 
   const handleUnlockStep = (stepKey) => {
     setUnlockedSteps((prev) => {
@@ -914,13 +1120,69 @@ export default function Home({ onProjectCreated }) {
   };
 
   const handleNavChange = (key) => {
-    setActiveKey(key);
-    setActiveProject(null);
+    if (key === 'home') {
+      navigateToPrimaryPage(key);
+      return;
+    }
+
+    requireLogin(() => {
+      navigateToPrimaryPage(key);
+    });
   };
 
   const showApiBubble = !apiConfigOpen && (!isLoggedIn || (isLoggedIn && !apiConfigured));
 
   const bottomNavItems = BOTTOM_NAV_ITEMS.map((item) => {
+    if (item.key === 'notifications') {
+      return {
+        ...item,
+        icon: <NotificationNavIcon unreadCount={isLoggedIn ? notificationUnreadCount : 0} />,
+        popup: ({ close, anchorLeft }) => (
+          <NotificationPopup
+            items={notifications}
+            unreadCount={notificationUnreadCount}
+            isLoading={notificationLoading}
+            errorMessage={notificationError}
+            markAllPending={markAllNotificationsPending}
+            onOpenItem={async (item) => {
+              if (!item?.unread) return;
+
+              try {
+                await apiMarkNotificationRead(item.id);
+                setNotifications((prev) => prev.map((notification) => (
+                  notification.id === item.id
+                    ? { ...notification, unread: false }
+                    : notification
+                )));
+                setNotificationUnreadCount((prev) => Math.max(prev - 1, 0));
+              } catch (error) {
+                console.error('标记通知已读失败', error);
+              }
+            }}
+            onMarkAllRead={async () => {
+              if (!notificationUnreadCount || markAllNotificationsPending) return;
+
+              try {
+                setMarkAllNotificationsPending(true);
+                await apiMarkAllNotificationsRead();
+                setNotifications((prev) => prev.map((notification) => ({
+                  ...notification,
+                  unread: false,
+                })));
+                setNotificationUnreadCount(0);
+              } catch (error) {
+                console.error('全部标记已读失败', error);
+              } finally {
+                setMarkAllNotificationsPending(false);
+              }
+            }}
+            onClose={close}
+            anchorLeft={anchorLeft}
+          />
+        ),
+      };
+    }
+
     if (item.key !== 'api' || !showApiBubble) return item;
     return {
       ...item,
@@ -971,8 +1233,27 @@ export default function Home({ onProjectCreated }) {
 
   const handleBottomNavChange = (key) => {
     if (key === 'api') {
-      setBottomActiveKey(null);
-      setApiConfigOpen(true);
+      requireLogin(() => {
+        setBottomActiveKey(null);
+        setApiConfigOpen(true);
+      });
+      return;
+    }
+
+    if (key === 'notifications') {
+      if (!isLoggedIn) {
+        promptLoginForAction(() => {
+          setBottomActiveKey('notifications');
+          loadNotifications();
+        });
+        return;
+      }
+
+      const willOpen = bottomActiveKey !== key;
+      if (willOpen) {
+        loadNotifications();
+      }
+      setBottomActiveKey((prev) => (prev === key ? null : key));
       return;
     }
 
@@ -982,7 +1263,42 @@ export default function Home({ onProjectCreated }) {
   const handleProjectCreated = (project) => {
     setProjects((prev) => [...prev, project]);
     setActiveKey('project');
+    setActiveProject(project);
+    onProjectCreated?.(project);
   };
+
+  const handleProjectRename = async (projectId, newName) => {
+    try {
+      const updatedProject = await apiUpdateProject(projectId, { name: newName });
+      setProjects((prev) => prev.map((project) => (
+        project.id === projectId ? updatedProject : project
+      )));
+      setActiveProject((prev) => (
+        prev?.id === projectId ? updatedProject : prev
+      ));
+    } catch (error) {
+      console.error('重命名项目失败', error);
+    }
+  };
+
+  const handleProjectDelete = async (projectId) => {
+    try {
+      await apiDeleteProject(projectId);
+      setProjects((prev) => prev.filter((project) => project.id !== projectId));
+      setActiveProject((prev) => (prev?.id === projectId ? null : prev));
+    } catch (error) {
+      console.error('删除项目失败', error);
+    }
+  };
+
+  useEffect(() => {
+    setScriptEpisodes([]);
+    setScriptSelectedEpisodeId(null);
+    setScriptPhase('initial');
+    setScriptHasStarted(false);
+    setScriptStreamingIndex(0);
+    setEpisodeStatuses({});
+  }, [activeProject?.id]);
 
   return (
     <div className="[font-synthesis:none] overflow-clip w-screen h-screen relative bg-neutral-400 antialiased">
@@ -1022,15 +1338,16 @@ export default function Home({ onProjectCreated }) {
             <CreationManualButton />
             {isLoggedIn ? (
               <AccountMenu
-                userName="Suzy"
-                userId="miioo_suzy"
-                phone="178 **** 0361"
-                wechat="suzylee"
-                onLogout={() => setIsLoggedIn(false)}
+                userName={currentUser.name ?? ''}
+                userId={currentUser.id ?? ''}
+                phone={currentUser.phone ?? ''}
+                wechat={currentUser.wechat ?? ''}
+                avatarUrl={currentUser.avatarUrl ?? null}
+                onLogout={handleLogout}
                 onOpenProfile={() => setProfileOpen(true)}
               />
             ) : (
-              <LoginButton onClick={() => setLoginOpen(true)} />
+              <LoginButton onClick={openLoginModal} />
             )}
           </div>
         </div>
@@ -1040,9 +1357,10 @@ export default function Home({ onProjectCreated }) {
           onStepChange={setActiveStep}
           unlockedSteps={unlockedSteps}
           isLoggedIn={isLoggedIn}
-          onLoginClick={() => setLoginOpen(true)}
-          onLogout={() => setIsLoggedIn(false)}
+          onLoginClick={openLoginModal}
+          onLogout={handleLogout}
           onOpenProfile={() => setProfileOpen(true)}
+          currentUser={currentUser}
         />
         )}
 
@@ -1083,19 +1401,29 @@ export default function Home({ onProjectCreated }) {
           {/* page content */}
           <div className="flex-1 overflow-hidden relative">
             {activeKey === 'home' && (
-              <StartCreationButton onClick={() => setNewProjectOpen(true)} />
+              <StartCreationButton onClick={openNewProjectWithAuth} />
             )}
             {activeKey === 'project' && !activeProject && (
               <ProjectList
                 projects={projects}
-                onNewProject={() => setNewProjectOpen(true)}
+                onNewProject={openNewProjectWithAuth}
                 onOpenProject={(p) => setActiveProject(p)}
+                onRenameProject={handleProjectRename}
+                onDeleteProject={handleProjectDelete}
               />
             )}
             {activeKey === 'project' && activeProject && activeStep !== 'subject' && activeStep !== 'storyboard' && (
               <GlobalSettings
                 projectName={activeProject.name}
+                projectId={activeProject.id}
+                project={activeProject}
                 onBack={() => setActiveProject(null)}
+                onProjectChange={(updatedProject) => {
+                  setProjects((prev) => prev.map((project) => (
+                    project.id === updatedProject.id ? updatedProject : project
+                  )));
+                  setActiveProject(updatedProject);
+                }}
                 activeStep={activeStep}
                 onStepChange={setActiveStep}
                 onUnlockStep={handleUnlockStep}
@@ -1104,14 +1432,12 @@ export default function Home({ onProjectCreated }) {
                 props={sharedProps ?? []}
                 episodes={scriptEpisodes}
                 onEpisodesChange={setScriptEpisodes}
+                selectedEpisodeId={scriptSelectedEpisodeId}
+                onSelectedEpisodeIdChange={setScriptSelectedEpisodeId}
                 scriptPhase={scriptPhase}
                 onScriptPhaseChange={setScriptPhase}
                 scriptHasStarted={scriptHasStarted}
                 onScriptHasStartedChange={setScriptHasStarted}
-                scriptContent={scriptContent}
-                onScriptContentChange={setScriptContent}
-                scriptDraftContent={scriptDraftContent}
-                onScriptDraftContentChange={setScriptDraftContent}
                 scriptStreamingIndex={scriptStreamingIndex}
                 onScriptStreamingIndexChange={setScriptStreamingIndex}
                 onGoToSubject={(tab) => {
@@ -1124,11 +1450,13 @@ export default function Home({ onProjectCreated }) {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'subject' && (
               <SubjectPage
+                projectId={activeProject.id}
                 projectName={activeProject.name}
                 onBack={() => setActiveProject(null)}
-                episodeName="第一集"
                 onUnlockStep={handleUnlockStep}
                 initialTab={subjectInitialTab}
+                episodes={scriptEpisodes}
+                selectedEpisodeId={scriptSelectedEpisodeId}
                 chars={sharedChars}
                 onCharsChange={setSharedChars}
                 scenes={sharedScenes}
@@ -1143,11 +1471,13 @@ export default function Home({ onProjectCreated }) {
             )}
             {activeKey === 'project' && activeProject && activeStep === 'storyboard' && (
               <StoryboardPage
+                projectId={activeProject.id}
                 projectName={activeProject.name}
                 chars={sharedChars ?? []}
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}
                 episodes={scriptEpisodes}
+                selectedEpisodeId={scriptSelectedEpisodeId}
                 onUnlockStep={handleUnlockStep}
                 onVideoGenerated={(episodeIndex) => {
                   setEpisodeStatuses((prev) => {
@@ -1158,30 +1488,56 @@ export default function Home({ onProjectCreated }) {
               />
             )}
             {activeKey === 'assets' && (
-              <AssetsPage projects={projects} />
+              <AssetsPage
+                projects={projects}
+                onProjectRename={handleProjectRename}
+                onProjectDelete={handleProjectDelete}
+              />
+            )}
+            {activeKey === 'create' && (
+              <CreationPage projects={projects} />
             )}
           </div>
         </div>
       </div>
 
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} onSuccess={() => { setLoginOpen(false); setIsLoggedIn(true); }} />
+      <LoginModal
+        open={loginOpen}
+        onClose={() => {
+          pendingLoginActionRef.current = null;
+          setLoginOpen(false);
+        }}
+        onSuccess={async () => {
+          const user = await hydrateSession();
+          if (user) {
+            await loadProjects();
+            runPendingLoginAction();
+          }
+        }}
+      />
       <ApiConfigModal open={apiConfigOpen} onClose={() => setApiConfigOpen(false)} onConfigured={() => setApiConfigured(true)} />
       <ProfileModal
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        userName="Suzy"
-        userId="miioo_suzy"
-        phone="178 **** 0361"
-        wechat="suzylee"
+        onSaved={handleProfileSaved}
+        onAccountDeleted={handleLogout}
+        userName={currentUser.name ?? ''}
+        userId={currentUser.id ?? ''}
+        phone={currentUser.phone ?? ''}
+        wechat={currentUser.wechat ?? ''}
+        avatarUrl={currentUser.avatarUrl ?? null}
       />
       <NewProjectModal
         open={newProjectOpen}
         onClose={() => setNewProjectOpen(false)}
-        onConfirm={({ name, desc, ratio, style, customStyleDesc, coverFile }) => {
+        onConfirm={async ({ name, desc, ratio, style, customStyleDesc, coverFile }) => {
           setNewProjectOpen(false);
-          apiCreateProject({ name, desc, ratio, style, customStyleDesc, coverFile }).then((project) => {
-            handleProjectCreated({ id: project.id, name, desc, ratio, style, customStyleDesc, date: '刚刚' });
-          });
+          try {
+            const project = await apiCreateProject({ name, desc, ratio, style, customStyleDesc, coverFile });
+            handleProjectCreated(project);
+          } catch (error) {
+            console.error('创建项目失败', error);
+          }
         }}
       />
     </div>

@@ -5,12 +5,6 @@ const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-u
 const ACCENT_BUTTON_GRADIENT =
   'linear-gradient(in oklab 107.50999999999999deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)';
 
-const MODEL_OPTIONS = [
-  { label: 'seedream', value: 'seedream' },
-  { label: 'Kling', value: 'kling' },
-  { label: 'Vidu', value: 'vidu' },
-];
-
 const RATIO_OPTIONS = [
   { label: '16:9', value: '16:9' },
   { label: '9:16', value: '9:16' },
@@ -154,11 +148,18 @@ function RadioGroup({ label, value, options, onChange }) {
   );
 }
 
-export default function BatchGenerateModal({ open, onClose, onConfirm }) {
-  const [model, setModel] = useState('seedream');
-  const [ratio, setRatio] = useState('16:9');
-  const [resolution, setResolution] = useState('1k');
-  const [mode, setMode] = useState('main');
+export default function BatchGenerateModal({ open, onClose, onConfirm, models = [] }) {
+  const modelOptions = Array.isArray(models) ? models : [];
+  const [model, setModel] = useState('');
+  const [ratio, setRatio] = useState('');
+  const [resolution, setResolution] = useState('');
+  const [mode, setMode] = useState('');
+
+  useEffect(() => {
+    if (!modelOptions.some((item) => item.value === model)) {
+      setModel('');
+    }
+  }, [model, modelOptions]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -171,7 +172,10 @@ export default function BatchGenerateModal({ open, onClose, onConfirm }) {
 
   if (!open) return null;
 
+  const canSubmit = Boolean(model && ratio && resolution && mode);
+
   const handleConfirm = () => {
+    if (!canSubmit) return;
     onConfirm?.({ model, ratio, resolution, mode });
     onClose?.();
   };
@@ -203,7 +207,7 @@ export default function BatchGenerateModal({ open, onClose, onConfirm }) {
 
         {/* Body */}
         <div className="flex flex-col items-start gap-[16px] py-[8px] w-full px-[24px] bg-[#161616]">
-          <SelectField label="选择模型" value={model} options={MODEL_OPTIONS} onChange={setModel} />
+          <SelectField label="选择模型" value={model} options={modelOptions} onChange={setModel} />
           <SelectField label="比例" value={ratio} options={RATIO_OPTIONS} onChange={setRatio} />
           <SelectField label="分辨率" value={resolution} options={RESOLUTION_OPTIONS} onChange={setResolution} />
           <RadioGroup label="生成方式" value={mode} options={GENERATION_MODES} onChange={setMode} />
@@ -222,10 +226,19 @@ export default function BatchGenerateModal({ open, onClose, onConfirm }) {
           <button
             type="button"
             onClick={handleConfirm}
-            className="flex items-center h-[36px] shrink-0 rounded-lg px-[16px] gap-[4px] bg-[#2DC3E1] bg-origin-border border border-solid border-[#FFFFFF33] outline outline-1 outline-[#00000080] transition-colors hover:bg-[#53D3ED] active:bg-[#139EBA]"
-            style={{ backgroundImage: ACCENT_BUTTON_GRADIENT }}
+            disabled={!canSubmit}
+            className="flex items-center h-[36px] shrink-0 rounded-lg px-[16px] gap-[4px] border border-solid outline outline-1 outline-[#00000080] transition-colors"
+            style={{
+              backgroundImage: canSubmit ? ACCENT_BUTTON_GRADIENT : 'none',
+              backgroundColor: canSubmit ? '#2DC3E1' : '#FFFFFF14',
+              borderColor: canSubmit ? '#FFFFFF33' : '#FFFFFF1A',
+              cursor: canSubmit ? 'pointer' : 'not-allowed',
+              opacity: canSubmit ? 1 : 0.55,
+            }}
           >
-            <span className="text-sm/[18px] font-medium text-[#090909]" style={{ fontFamily: FONT_MEDIUM }}>开始生成</span>
+            <span className="text-sm/[18px] font-medium" style={{ fontFamily: FONT_MEDIUM, color: canSubmit ? '#090909' : '#FFFFFF99' }}>
+              {canSubmit ? '开始生成' : '请选择生成参数'}
+            </span>
           </button>
         </div>
       </div>

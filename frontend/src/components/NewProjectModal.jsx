@@ -1,18 +1,16 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { apiCreateVisualStyle, apiGetVisualStyleOptions } from '../api/visualStyle';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 
-// coverImg: 前端写死的封面占位图路径，后期替换为真实图片资源
-// prompt: 传给后端的风格提示词，后端接入时直接读取此字段
-const VISUAL_STYLES = [
-  { value: 'realistic', label: '写实',    coverImg: null, prompt: 'photorealistic, cinematic lighting, high detail, 8k' },
-  { value: 'anime',     label: '动漫',    coverImg: null, prompt: 'anime style, cel shading, vibrant colors, studio ghibli' },
-  { value: 'ink',       label: '水墨',    coverImg: null, prompt: 'Chinese ink wash painting, monochrome, brush strokes, traditional' },
-  { value: 'cyber',     label: '赛博朋克', coverImg: null, prompt: 'cyberpunk, neon lights, rain, dark city, futuristic' },
-  { value: 'retro',     label: '复古胶片', coverImg: null, prompt: 'vintage film, grain, warm tones, 35mm, nostalgic' },
-  { value: 'custom',    label: '自定义',   coverImg: null, prompt: null },
-];
+const CUSTOM_STYLE_CREATE_VALUE = '__create_custom_style__';
+const CUSTOM_STYLE_CREATE_CARD = {
+  id: CUSTOM_STYLE_CREATE_VALUE,
+  value: CUSTOM_STYLE_CREATE_VALUE,
+  label: '自定义',
+  isCreateCard: true,
+};
 
 const PRIMARY_BTN_GRADIENT =
   'linear-gradient(in oklab 148.76deg, oklab(94.7% -0.078 -0.022 / 30%) 3.64%, oklab(75.5% -0.102 -0.072 / 0%) 42.81%), linear-gradient(in oklab 180deg, #FFFFFF14, #FFFFFF14)';
@@ -45,7 +43,6 @@ function PlusIcon() {
   );
 }
 
-// 占位图背景色，后期 coverImg 有值时直接渲染 <img>
 const STYLE_PLACEHOLDER_BG = {
   realistic: 'linear-gradient(135deg, #3a3a3a 0%, #1a1a1a 100%)',
   anime:     'linear-gradient(135deg, #2d3a4a 0%, #1a2030 100%)',
@@ -54,16 +51,58 @@ const STYLE_PLACEHOLDER_BG = {
   retro:     'linear-gradient(135deg, #2e2416 0%, #1a1208 100%)',
 };
 
+function hexToRgb(color) {
+  if (!color || typeof color !== 'string') return null;
+  const normalized = color.trim().replace('#', '');
+  const value = normalized.length === 3
+    ? normalized.split('').map((char) => `${char}${char}`).join('')
+    : normalized;
+  if (!/^[0-9a-fA-F]{6}$/.test(value)) return null;
+  return {
+    r: Number.parseInt(value.slice(0, 2), 16),
+    g: Number.parseInt(value.slice(2, 4), 16),
+    b: Number.parseInt(value.slice(4, 6), 16),
+  };
+}
+
+function hashString(value) {
+  return Array.from(String(value || '')).reduce((acc, char) => ((acc << 5) - acc + char.charCodeAt(0)) | 0, 0);
+}
+
+function buildStylePlaceholderBg(item) {
+  const colorRgb = hexToRgb(item?.color);
+  if (colorRgb) {
+    return `linear-gradient(135deg, rgba(${colorRgb.r}, ${colorRgb.g}, ${colorRgb.b}, 0.34) 0%, rgba(${colorRgb.r}, ${colorRgb.g}, ${colorRgb.b}, 0.12) 100%), linear-gradient(135deg, #1A1A1A 0%, #111111 100%)`;
+  }
+
+  if (STYLE_PLACEHOLDER_BG[item?.value]) {
+    return STYLE_PLACEHOLDER_BG[item.value];
+  }
+
+  const seed = Math.abs(hashString(item?.value || item?.label));
+  const hueA = seed % 360;
+  const hueB = (hueA + 36) % 360;
+  return `linear-gradient(135deg, hsl(${hueA} 28% 24%) 0%, hsl(${hueB} 32% 12%) 100%)`;
+}
+
+function chunkStyles(items, size = 3) {
+  const rows = [];
+  for (let index = 0; index < items.length; index += size) {
+    rows.push(items.slice(index, index + size));
+  }
+  return rows;
+}
+
 function StyleCard({ item, selected, customDesc, onClick }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
 
-  const isCustom = item.value === 'custom';
-  const placeholderBg = STYLE_PLACEHOLDER_BG[item.value];
+  const isCreateCard = item.isCreateCard;
+  const hasPromptPreview = item.isCustom && !isCreateCard && item.prompt;
+  const placeholderBg = buildStylePlaceholderBg(item);
 
-  // 自定义卡片无描述时不显示实线外框，有描述后与其他卡片一致
-  const hasCustomContent = isCustom && customDesc;
-  const showSolidBorder = !isCustom || hasCustomContent;
+  const hasCustomContent = isCreateCard && customDesc;
+  const showSolidBorder = !isCreateCard || hasCustomContent;
 
   let borderColor;
   if (selected) borderColor = '#2DC3E1';
@@ -71,7 +110,7 @@ function StyleCard({ item, selected, customDesc, onClick }) {
   else if (hovered) borderColor = '#FFFFFF33';
   else borderColor = '#FFFFFF14';
 
-  const labelColor = selected ? 'text-text-accent' : isCustom && !customDesc ? 'text-text-disabled' : 'text-text-secondary';
+  const labelColor = selected ? 'text-text-accent' : isCreateCard && !customDesc ? 'text-text-disabled' : 'text-text-secondary';
 
   return (
     <button
@@ -95,8 +134,7 @@ function StyleCard({ item, selected, customDesc, onClick }) {
           boxShadow: selected ? '0 0 8px rgba(45,195,225,0.25)' : hovered ? '0 0 6px rgba(255,255,255,0.06)' : 'none',
         }}
       >
-        {isCustom ? (
-          // 自定义：有描述时显示文字预览，否则显示加号
+        {isCreateCard ? (
           customDesc ? (
             <div className="absolute inset-0 bg-input-bg-normal flex items-center justify-center p-[8px]">
               <span className="text-text-secondary text-font-size-12 text-center line-clamp-3" style={{ fontFamily: FONT }}>
@@ -108,16 +146,19 @@ function StyleCard({ item, selected, customDesc, onClick }) {
               <PlusIcon />
             </div>
           )
+        ) : hasPromptPreview ? (
+          <div className="absolute inset-0 bg-input-bg-normal flex items-center justify-center p-[8px]">
+            <span className="text-text-secondary text-font-size-12 text-center line-clamp-3" style={{ fontFamily: FONT }}>
+              {item.prompt}
+            </span>
+          </div>
         ) : item.coverImg ? (
-          // 有真实封面图时渲染图片（后期替换 coverImg 路径即可）
           <img src={item.coverImg} alt={item.label} className="absolute inset-0 w-full h-full object-cover" />
         ) : (
-          // 占位渐变背景
           <div className="absolute inset-0" style={{ background: placeholderBg }} />
         )}
 
-        {/* hover 时叠加高亮遮罩（非选中态） */}
-        {hovered && !selected && !isCustom && (
+        {hovered && !selected && !isCreateCard && !hasPromptPreview && (
           <div
             className="absolute inset-0 pointer-events-none"
             style={{ background: 'rgba(255,255,255,0.06)', transition: 'opacity 150ms ease' }}
@@ -131,17 +172,24 @@ function StyleCard({ item, selected, customDesc, onClick }) {
   );
 }
 
-// 自定义风格二级弹窗
-function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
+function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '', saving = false, errorMessage = '' }) {
   const [styleDesc, setStyleDesc] = useState(initialDesc);
   const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setStyleDesc(initialDesc);
+    }
+  }, [initialDesc, open]);
+
   if (!open) return null;
 
-  const handleConfirm = () => {
-    onConfirm(styleDesc);
-    onClose();
+  const handleConfirm = async () => {
+    const shouldClose = await onConfirm(styleDesc);
+    if (shouldClose !== false) {
+      onClose();
+    }
   };
 
   const handleClose = () => {
@@ -192,6 +240,7 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
             value={styleDesc}
             placeholder="描述你想要的视觉风格，例如：赛博朋克风格，霓虹灯光，雨夜街道…"
             maxLength={300}
+            disabled={saving}
             onChange={(e) => setStyleDesc(e.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
@@ -200,6 +249,11 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
             className={`h-[120px] w-full px-[12px] py-[9px] rounded-medium resize-none bg-input-bg-normal border border-solid ${borderClass} [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0 text-font-size-14 text-input-text-content placeholder:text-input-text-hint antialiased transition-[border-color] duration-150`}
             style={{ fontFamily: FONT, ...glowStyle }}
           />
+          {errorMessage && (
+            <span className="text-status-wrong text-font-size-12" style={{ fontFamily: FONT }}>
+              {errorMessage}
+            </span>
+          )}
         </div>
 
         {/* Footer */}
@@ -207,6 +261,7 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
           <button
             type="button"
             onClick={handleClose}
+            disabled={saving}
             className="flex items-center h-9 shrink-0 rounded-medium px-[20px] bg-btn-primary-bg-normal border border-btn-primary-border [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0 [box-shadow:var(--color-shadow)_3px_3px_8px] hover:bg-btn-primary-bg-hover active:bg-btn-primary-bg-active cursor-pointer"
           >
             <span className="text-btn-primary-text text-font-size-14" style={{ fontFamily: FONT }}>取消</span>
@@ -214,11 +269,12 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
           <button
             type="button"
             onClick={handleConfirm}
+            disabled={saving}
             className="flex flex-col h-9 shrink-0 rounded-medium p-px [outline:1px_solid_var(--color-stroke-outline)] outline-offset-0 [box-shadow:var(--color-shadow)_3px_3px_8px] cursor-pointer"
             style={{ backgroundImage: PRIMARY_BTN_GRADIENT }}
           >
             <div className="flex items-center grow shrink basis-[0%] rounded-[7px] px-[20px] gap-[4px] bg-btn-primary-bg-normal hover:bg-btn-primary-bg-hover active:bg-btn-primary-bg-active">
-              <span className="text-text-primary text-font-size-14" style={{ fontFamily: FONT }}>确定</span>
+              <span className="text-text-primary text-font-size-14" style={{ fontFamily: FONT }}>{saving ? '保存中...' : '确定'}</span>
             </div>
           </button>
         </div>
@@ -230,10 +286,15 @@ function CustomStyleModal({ open, onClose, onConfirm, initialDesc = '' }) {
 export default function NewProjectModal({ open, onClose, onConfirm }) {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
-  const [ratio, setRatio] = useState('16:9');
-  const [style, setStyle] = useState('realistic');
+  const [ratio, setRatio] = useState('');
+  const [style, setStyle] = useState('');
   const [customStyleDesc, setCustomStyleDesc] = useState('');
   const [customStyleOpen, setCustomStyleOpen] = useState(false);
+  const [styleOptions, setStyleOptions] = useState([]);
+  const [stylesLoading, setStylesLoading] = useState(false);
+  const [stylesError, setStylesError] = useState('');
+  const [customStyleSaving, setCustomStyleSaving] = useState(false);
+  const [customStyleError, setCustomStyleError] = useState('');
   const [coverFile, setCoverFile] = useState(null);
   const [coverPreview, setCoverPreview] = useState(null);
   const [nameFocused, setNameFocused] = useState(false);
@@ -244,6 +305,38 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
   const [coverPressed, setCoverPressed] = useState(false);
   const [nameError, setNameError] = useState(false);
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    let cancelled = false;
+
+    const loadVisualStyles = async () => {
+      setStylesLoading(true);
+      setStylesError('');
+      try {
+        const options = await apiGetVisualStyleOptions();
+        if (!cancelled) {
+          setStyleOptions(options);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setStyleOptions([]);
+          setStylesError(error?.message || '加载视觉风格失败');
+        }
+      } finally {
+        if (!cancelled) {
+          setStylesLoading(false);
+        }
+      }
+    };
+
+    loadVisualStyles();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -266,9 +359,10 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
   const handleClose = () => {
     setName('');
     setDesc('');
-    setRatio('16:9');
-    setStyle('realistic');
+    setRatio('');
+    setStyle('');
     setCustomStyleDesc('');
+    setCustomStyleError('');
     setCoverFile(null);
     setCoverPreview(null);
     setNameError(false);
@@ -276,10 +370,14 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
   };
 
   const handleStyleClick = (s) => {
-    if (s.value === 'custom') {
+    if (s.isCreateCard) {
+      setCustomStyleError('');
       setCustomStyleOpen(true);
     } else {
       setStyle(s.value);
+      if (!s.isCustom) {
+        setCustomStyleDesc('');
+      }
     }
   };
 
@@ -305,7 +403,7 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
     ? { boxShadow: '0px 0px 10px var(--color-glow)', mixBlendMode: 'lighten' }
     : {};
 
-  const styleRows = [VISUAL_STYLES.slice(0, 3), VISUAL_STYLES.slice(3)];
+  const styleRows = chunkStyles([...styleOptions, CUSTOM_STYLE_CREATE_CARD], 3);
 
   return (
     <>
@@ -425,6 +523,16 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
             {/* 视觉风格 */}
             <div className="flex flex-col gap-[8px]">
               <span className="text-text-secondary text-font-size-14" style={{ fontFamily: FONT }}>视觉风格</span>
+              {stylesLoading && (
+                <span className="text-text-disabled text-font-size-12" style={{ fontFamily: FONT }}>
+                  正在加载真实视觉风格...
+                </span>
+              )}
+              {stylesError && (
+                <span className="text-status-wrong text-font-size-12" style={{ fontFamily: FONT }}>
+                  {stylesError}
+                </span>
+              )}
               <div className="flex flex-col gap-[8px]">
                 {styleRows.map((row, ri) => (
                   <div key={ri} className="flex gap-[8px]">
@@ -433,7 +541,7 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
                         key={s.value}
                         item={s}
                         selected={style === s.value}
-                        customDesc={s.value === 'custom' ? customStyleDesc : ''}
+                        customDesc={s.isCreateCard ? customStyleDesc : ''}
                         onClick={() => handleStyleClick(s)}
                       />
                     ))}
@@ -509,9 +617,30 @@ export default function NewProjectModal({ open, onClose, onConfirm }) {
       <CustomStyleModal
         open={customStyleOpen}
         onClose={() => setCustomStyleOpen(false)}
-        onConfirm={(desc) => {
-          setCustomStyleDesc(desc);
-          setStyle('custom');
+        saving={customStyleSaving}
+        errorMessage={customStyleError}
+        onConfirm={async (desc) => {
+          const prompt = desc.trim();
+          if (!prompt) {
+            setCustomStyleError('请输入自定义风格描述');
+            return false;
+          }
+
+          setCustomStyleSaving(true);
+          setCustomStyleError('');
+
+          try {
+            const createdStyle = await apiCreateVisualStyle({ prompt });
+            setStyleOptions((prev) => [createdStyle, ...prev.filter((item) => item.value !== createdStyle.value)]);
+            setCustomStyleDesc(prompt);
+            setStyle(createdStyle.value);
+            return true;
+          } catch (error) {
+            setCustomStyleError(error?.message || '创建自定义风格失败');
+            return false;
+          } finally {
+            setCustomStyleSaving(false);
+          }
         }}
         initialDesc={customStyleDesc}
       />

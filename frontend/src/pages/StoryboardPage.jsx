@@ -4,13 +4,78 @@ import BatchDownloadModal from '../components/BatchDownloadModal';
 import ShotViewerModal from '../components/ShotViewerModal';
 import Toggle from '../components/Toggle';
 import AssetPickerModal from '../components/AssetPickerModal';
-import { apiUploadFile, apiGenerateImage, apiGenerateVideo, apiCreateShot, apiUpdateShot, apiDeleteShot, apiReorderShots, apiGetShots } from '../api/storyboard';
-import { apiGetEpisodes, apiGetModels } from '../api/subject';
+import { apiUploadFile, apiUploadVideo, apiGenerateImage, apiGenerateVideo, apiCreateShot, apiUpdateShot, apiDeleteShot, apiReorderShots, apiGetShots } from '../api/storyboard';
+import { apiGetModels } from '../api/subject';
+import { apiGetProjectAssets, apiGetCreativeAssets } from '../api/assets';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
+
+function getEpisodeLabel(episode) {
+  if (typeof episode === 'string') return episode;
+  if (!episode) return '';
+  return episode.title || episode.label || `第${episode.episodeNumber || 1}集`;
+}
+
+function getEpisodeValue(episode) {
+  if (typeof episode === 'string') return episode;
+  return episode?.id || '';
+}
+
+function getOptionLabel(option) {
+  if (option && typeof option === 'object') {
+    return option.label || option.name || option.value || '';
+  }
+  return option || '';
+}
+
+function getOptionValue(option) {
+  if (option && typeof option === 'object') {
+    return option.value || option.modelId || option.name || option.label || '';
+  }
+  return option || '';
+}
+
+function assetToMedia(asset) {
+  if (!asset) return null;
+
+  const raw = asset.raw || asset;
+  const type = raw.asset_type || asset.type || '';
+  const url = asset.url || raw.file_url || raw.url || null;
+  const thumbnailUrl = asset.thumbnailUrl || raw.thumbnail_url || null;
+
+  return {
+    id: raw.id || asset.id || url || '',
+    url,
+    thumbnailUrl,
+    name: raw.name || asset.name || '',
+    type,
+    category: raw.category || asset.category || '',
+    starred: Boolean(raw.is_starred ?? asset.starred),
+  };
+}
+
+function emptyProjectAssetGroups() {
+  return {
+    chars: [],
+    scenes: [],
+    props: [],
+    storyboard_img: [],
+    storyboard_video: [],
+    audio: [],
+    final: [],
+  };
+}
+
+function emptyCreativeAssetGroups() {
+  return {
+    images: [],
+    videos: [],
+    dubbing: [],
+  };
+}
 
 // ─── 集数选择器（面包屑下拉）─────────────────────────────────────────────────
 
@@ -41,7 +106,14 @@ function EpisodeSelector({ episodes, value, onChange }) {
   }, [open]);
 
   const dropdownMaxH = EPISODE_ITEM_H * EPISODE_MAX_VISIBLE + 8;
-  const longestEp = episodes.reduce((a, b) => (b.length > a.length ? b : a), '');
+  const longestEp = episodes.reduce((longest, episode) => {
+    const label = getEpisodeLabel(episode);
+    return label.length > longest.length ? label : longest;
+  }, '');
+  const currentLabel =
+    getEpisodeLabel(episodes.find((episode) => getEpisodeValue(episode) === value)) ||
+    getEpisodeLabel(episodes[0]) ||
+    '';
 
   return (
     <div ref={rootRef} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
@@ -62,7 +134,7 @@ function EpisodeSelector({ episodes, value, onChange }) {
           onClick={() => setOpen(false)}
         >
           <span className="flex-1 text-input-text-content text-font-size-14 truncate" style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, lineHeight: '20px' }}>
-            {value}
+            {currentLabel}
           </span>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
             <path d="M10.5 5.833L7 9.333L3.5 5.833H10.5Z" fill="#FFFFFF99" stroke="#FFFFFF99" strokeWidth="1.167" strokeLinejoin="round" />
@@ -77,7 +149,7 @@ function EpisodeSelector({ episodes, value, onChange }) {
           onClick={() => setOpen(true)}
         >
           <span style={{ fontFamily: FONT_MEDIUM, fontSize: '14px', lineHeight: '20px', color: '#FFFFFFD9', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {value}
+            {currentLabel}
           </span>
         </div>
       )}
@@ -87,18 +159,20 @@ function EpisodeSelector({ episodes, value, onChange }) {
           style={{ top: 'calc(100% + 4px)', left: 0, width: selectorWidth ? `${selectorWidth + 32}px` : undefined, minWidth: '100%', padding: '4px', boxShadow: '0px 4px 16px var(--color-select-shadow)', maxHeight: `${dropdownMaxH}px`, overflowY: episodes.length > EPISODE_MAX_VISIBLE ? 'auto' : 'visible' }}
         >
           {episodes.map((ep, i) => {
-            const isActive = ep === value;
+            const label = getEpisodeLabel(ep);
+            const episodeValue = getEpisodeValue(ep);
+            const isActive = episodeValue === value;
             const isHov = hoveredIdx === i;
             return (
               <div
-                key={ep}
+                key={episodeValue || label || i}
                 className="flex items-center px-[12px] rounded-[6px] shrink-0"
                 style={{ height: `${EPISODE_ITEM_H}px`, cursor: 'pointer', backgroundColor: isActive ? 'var(--color-select-item-bg-active)' : isHov ? 'var(--color-select-item-bg-hover)' : 'transparent', color: isActive || isHov ? 'var(--color-select-item-text-hover)' : 'var(--color-select-item-text-normal)' }}
                 onMouseEnter={() => setHoveredIdx(i)}
                 onMouseLeave={() => setHoveredIdx(null)}
-                onClick={() => { onChange(ep); setOpen(false); setHovered(false); }}
+                onClick={() => { onChange(episodeValue); setOpen(false); setHovered(false); }}
               >
-                <span className="text-font-size-14 font-font-weight-regular" style={{ fontFamily: FONT, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block', width: '100%' }}>{ep}</span>
+                <span className="text-font-size-14 font-font-weight-regular" style={{ fontFamily: FONT, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block', width: '100%' }}>{label}</span>
               </div>
             );
           })}
@@ -250,7 +324,7 @@ function ModalGhostBtn({ children, onClick }) {
   );
 }
 
-function ModalPrimaryBtn({ children, onClick }) {
+function ModalPrimaryBtn({ children, onClick, disabled = false }) {
   const [hov, setHov] = useState(false);
   const [pressed, setPressed] = useState(false);
   return (
@@ -258,19 +332,20 @@ function ModalPrimaryBtn({ children, onClick }) {
       style={{
         display: 'flex', alignItems: 'center', height: '36px', flexShrink: 0,
         borderRadius: '8px', paddingInline: '16px', gap: '4px',
-        backgroundColor: pressed ? '#28b0cc' : hov ? '#32cde8' : '#2DC3E1',
+        backgroundColor: disabled ? '#FFFFFF14' : pressed ? '#28b0cc' : hov ? '#32cde8' : '#2DC3E1',
         backgroundImage: 'linear-gradient(in oklab 107.5deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)',
         backgroundOrigin: 'border-box',
         border: '1px solid #FFFFFF33',
         outline: '1px solid #00000080',
-        cursor: 'pointer',
+        cursor: disabled ? 'default' : 'pointer',
         transition: 'background-color 0.10s',
+        opacity: disabled ? 0.5 : 1,
       }}
-      onClick={onClick}
-      onMouseEnter={() => setHov(true)}
+      onClick={disabled ? undefined : onClick}
+      onMouseEnter={() => { if (!disabled) setHov(true); }}
       onMouseLeave={() => { setHov(false); setPressed(false); }}
-      onMouseDown={() => setPressed(true)}
-      onMouseUp={() => setPressed(false)}
+      onMouseDown={() => { if (!disabled) setPressed(true); }}
+      onMouseUp={() => { if (!disabled) setPressed(false); }}
     >
       <span style={{ fontSize: '14px', lineHeight: '18px', color: '#090909', fontFamily: FONT_MEDIUM, fontWeight: 500, whiteSpace: 'nowrap' }}>
         {children}
@@ -309,7 +384,7 @@ function ModalSelect({ label, value, options, onChange }) {
           onMouseEnter={() => setHov(true)}
           onMouseLeave={() => setHov(false)}
         >
-          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF', fontFamily: FONT }}>{value}</span>
+          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF', fontFamily: FONT }}>{getOptionLabel(options.find((opt) => getOptionValue(opt) === value) ?? value)}</span>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
             <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
           </svg>
@@ -321,8 +396,8 @@ function ModalSelect({ label, value, options, onChange }) {
             borderRadius: '8px', padding: '4px', zIndex: 10,
             boxShadow: '0 4px 16px rgba(0,0,0,0.40)',
           }}>
-            {options.map((opt) => (
-              <ModalSelectItem key={opt} label={opt} active={opt === value} onSelect={() => { onChange(opt); setOpen(false); }} />
+            {options.map((opt, index) => (
+              <ModalSelectItem key={getOptionValue(opt) || index} label={getOptionLabel(opt)} active={getOptionValue(opt) === value} onSelect={() => { onChange(getOptionValue(opt)); setOpen(false); }} />
             ))}
           </div>
         )}
@@ -360,13 +435,14 @@ const ModalToggle = Toggle;
 function BatchImageModal({ shotCount, onClose, onConfirm }) {
   const [model, setModel] = useState('');
   const [modelOptions, setModelOptions] = useState([]);
-  const [resolution, setResolution] = useState('1K');
+  const [resolution, setResolution] = useState('');
   useEffect(() => {
-    apiGetModels().then((list) => {
+    apiGetModels('image').then((list) => {
       setModelOptions(list);
-      setModel((prev) => prev || list[0] || '');
+      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : ''));
     });
   }, []);
+  const canConfirm = Boolean(model && resolution);
   return (
     <ModalOverlay onClose={onClose}>
       <div style={{
@@ -391,7 +467,7 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
         {/* 底部 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px' }}>
           <ModalGhostBtn onClick={onClose}>取消</ModalGhostBtn>
-          <ModalPrimaryBtn onClick={() => { onConfirm({ model, resolution }); onClose(); }}>开始生成</ModalPrimaryBtn>
+          <ModalPrimaryBtn disabled={!canConfirm} onClick={() => { onConfirm({ model, resolution }); onClose(); }}>开始生成</ModalPrimaryBtn>
         </div>
       </div>
     </ModalOverlay>
@@ -403,14 +479,15 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
 function BatchVideoModal({ shotCount, onClose, onConfirm }) {
   const [model, setModel] = useState('');
   const [modelOptions, setModelOptions] = useState([]);
-  const [quality, setQuality] = useState('720P');
+  const [quality, setQuality] = useState('');
   const [sound, setSound] = useState(true);
   useEffect(() => {
-    apiGetModels().then((list) => {
+    apiGetModels('video').then((list) => {
       setModelOptions(list);
-      setModel((prev) => prev || list[0] || '');
+      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : ''));
     });
   }, []);
+  const canConfirm = Boolean(model && quality);
   return (
     <ModalOverlay onClose={onClose}>
       <div style={{
@@ -452,7 +529,7 @@ function BatchVideoModal({ shotCount, onClose, onConfirm }) {
         {/* 底部 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px' }}>
           <ModalGhostBtn onClick={onClose}>取消</ModalGhostBtn>
-          <ModalPrimaryBtn onClick={() => { onConfirm({ model, quality, sound }); onClose(); }}>开始生成</ModalPrimaryBtn>
+          <ModalPrimaryBtn disabled={!canConfirm} onClick={() => { onConfirm({ model, quality, sound }); onClose(); }}>开始生成</ModalPrimaryBtn>
         </div>
       </div>
     </ModalOverlay>
@@ -547,7 +624,7 @@ function ImgUploadBtn({ label, onClick }) {
 }
 
 // 上传占位卡
-function ImgUploadCard({ onUpload }) {
+function ImgUploadCard({ onUpload, assetPickerProps = {} }) {
   const [hovered, setHovered] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const fileInputRef = useRef(null);
@@ -574,7 +651,16 @@ function ImgUploadCard({ onUpload }) {
         <ImgUploadBtn label="本地上传" onClick={() => fileInputRef.current?.click()} />
         <ImgUploadBtn label="从资产库选择" onClick={() => setAssetPickerOpen(true)} />
       </div>
-      <AssetPickerModal accept="image" open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onConfirm={() => {}} />
+      <AssetPickerModal
+        accept="image"
+        open={assetPickerOpen}
+        onClose={() => setAssetPickerOpen(false)}
+        onConfirm={(assets) => {
+          const picked = assetToMedia(assets?.[0]);
+          if (picked) onUpload?.(picked);
+        }}
+        {...assetPickerProps}
+      />
     </>
   );
 }
@@ -665,7 +751,7 @@ function PanelSelect({ label, value, options, onChange, disabled = false }) {
           onMouseEnter={() => { if (!disabled) setHov(true); }}
           onMouseLeave={() => setHov(false)}
         >
-          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: disabled ? 'rgba(255,255,255,0.40)' : '#FFFFFF', fontFamily: FONT }}>{value}</span>
+          <span style={{ flex: 1, fontSize: '14px', lineHeight: '18px', color: disabled ? 'rgba(255,255,255,0.40)' : '#FFFFFF', fontFamily: FONT }}>{getOptionLabel(options.find((opt) => getOptionValue(opt) === value) ?? value)}</span>
           {!disabled && (
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}>
               <path d="M12 6.333L8 10.333L4 6.333H12Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="1.333" strokeLinejoin="round" />
@@ -679,8 +765,8 @@ function PanelSelect({ label, value, options, onChange, disabled = false }) {
             borderRadius: '8px', padding: '4px', zIndex: 10,
             boxShadow: '0 4px 16px rgba(0,0,0,0.40)',
           }}>
-            {options.map((opt) => (
-              <ModalSelectItem key={opt} label={opt} active={opt === value} onSelect={() => { onChange(opt); setOpen(false); }} />
+            {options.map((opt, index) => (
+              <ModalSelectItem key={getOptionValue(opt) || index} label={getOptionLabel(opt)} active={getOptionValue(opt) === value} onSelect={() => { onChange(getOptionValue(opt)); setOpen(false); }} />
             ))}
           </div>
         )}
@@ -691,7 +777,16 @@ function PanelSelect({ label, value, options, onChange, disabled = false }) {
 
 // ─── 首尾帧专用上传区（含快捷按钮）────────────────────────────────────────────────
 
-function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabel, shortcutImage, shortcutTooltip }) {
+function FrameUploadSlot({
+  label,
+  media,
+  onUpload,
+  onRemove,
+  shortcutLabel,
+  shortcutImage,
+  shortcutTooltip,
+  assetPickerProps = {},
+}) {
   const fileRef = useRef(null);
   const [hov, setHov] = useState(false);
   const [btn1Hov, setBtn1Hov] = useState(false);
@@ -837,14 +932,23 @@ function FrameUploadSlot({ label, media, onUpload, onRemove, shortcutLabel, shor
           )}
         </div>
       </div>
-      <AssetPickerModal accept="image" open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onConfirm={() => {}} />
+      <AssetPickerModal
+        accept="image"
+        open={assetPickerOpen}
+        onClose={() => setAssetPickerOpen(false)}
+        onConfirm={(assets) => {
+          const picked = assetToMedia(assets?.[0]);
+          if (picked) onUpload?.(picked);
+        }}
+        {...assetPickerProps}
+      />
     </>
   );
 }
 
 // ─── 面板上传区（虚线框）────────────────────────────────────────────────────────
 
-function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'image/*' }) {
+function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'image/*', assetPickerProps = {} }) {
   const fileRef = useRef(null);
   const [hov, setHov] = useState(false);
   const [btn1Hov, setBtn1Hov] = useState(false);
@@ -932,7 +1036,16 @@ function PanelUploadSlot({ label, onUpload, media, onRemove, accept = 'image/*' 
           )}
         </div>
       </div>
-      <AssetPickerModal accept={accept.startsWith('video') ? 'video' : accept.startsWith('image') ? 'image' : accept.startsWith('audio') ? 'audio' : 'all'} open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onConfirm={() => {}} />
+      <AssetPickerModal
+        accept={accept.startsWith('video') ? 'video' : accept.startsWith('image') ? 'image' : accept.startsWith('audio') ? 'audio' : 'all'}
+        open={assetPickerOpen}
+        onClose={() => setAssetPickerOpen(false)}
+        onConfirm={(assets) => {
+          const picked = assetToMedia(assets?.[0]);
+          if (picked) onUpload?.(picked);
+        }}
+        {...assetPickerProps}
+      />
     </>
   );
 }
@@ -1408,9 +1521,20 @@ function RefSlotBtn({ onClick, children }) {
   );
 }
 
-function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose, onGenerate, generatedImages = [], onSetGeneratedImages }) {
-  const [model, setModel] = useState('Doubao-Seed-2.0-Pro');
-  const [resolution, setResolution] = useState('2K');
+function GenerateImagePanel({
+  shot,
+  chars = [],
+  scenes = [],
+  props = [],
+  onClose,
+  onGenerate,
+  generatedImages = [],
+  onSetGeneratedImages,
+  modelOptions = [],
+  assetPickerProps = {},
+}) {
+  const [model, setModel] = useState('');
+  const [resolution, setResolution] = useState('');
   const [prompt, setPrompt] = useState(shot?.description || '');
   const [refImages, setRefImages] = useState([]);
   const [refImgPickerOpen, setRefImgPickerOpen] = useState(false);
@@ -1419,6 +1543,12 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
   const [btnPressed, setBtnPressed] = useState(false);
   const [viewImageUrl, setViewImageUrl] = useState(null);
   const refFileRef = useRef(null);
+
+  useEffect(() => {
+    if (!modelOptions.some((item) => getOptionValue(item) === model)) {
+      setModel('');
+    }
+  }, [model, modelOptions]);
 
   function handleRefFileChange(e) {
     const files = Array.from(e.target.files);
@@ -1433,7 +1563,7 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
   }
 
   async function handleGenerate() {
-    if (loading) return;
+    if (loading || !model) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
@@ -1444,7 +1574,8 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
     setLoading(false);
   }
 
-  const btnBg = loading ? 'rgba(45,195,225,0.60)' : btnPressed ? '#28b0cc' : btnHov ? '#32cde8' : '#2DC3E1';
+  const canGenerateImage = Boolean(model) && !loading;
+  const btnBg = !model ? '#FFFFFF14' : loading ? 'rgba(45,195,225,0.60)' : btnPressed ? '#28b0cc' : btnHov ? '#32cde8' : '#2DC3E1';
 
   return createPortal(
     <>
@@ -1485,7 +1616,7 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
             </div>
 
             <PanelPromptInput value={prompt} onChange={setPrompt} chars={chars} scenes={scenes} props={props} />
-            <PanelSelect label="选择模型" value={model} options={['Doubao-Seed-2.0-Pro', 'Doubao-Seed-2.0-Lite', 'Flux 1.1 Pro']} onChange={setModel} />
+            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={setModel} />
 
             {/* 参考图 — 多张 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch' }}>
@@ -1519,17 +1650,31 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
                 </div>
               </div>
             </div>
-            <AssetPickerModal accept="image" open={refImgPickerOpen} onClose={() => setRefImgPickerOpen(false)} onConfirm={() => {}} />
+            <AssetPickerModal
+              accept="image"
+              open={refImgPickerOpen}
+              onClose={() => setRefImgPickerOpen(false)}
+              onConfirm={(assets) => {
+                const pickedItems = (assets || []).map(assetToMedia).filter(Boolean);
+                if (pickedItems.length > 0) {
+                  setRefImages((prev) => {
+                    const existingIds = new Set(prev.map((item) => item.id));
+                    return [...prev, ...pickedItems.filter((item) => !existingIds.has(item.id))];
+                  });
+                }
+              }}
+              {...assetPickerProps}
+            />
 
             <PanelSelect label="分辨率" value={resolution} options={['1K', '2K', '4K']} onChange={setResolution} />
 
             {/* 生成按钮 */}
             <div style={{ flexShrink: 0 }}>
               <div
-                onClick={loading ? undefined : handleGenerate}
-                onMouseEnter={() => !loading && setBtnHov(true)}
+                onClick={canGenerateImage ? handleGenerate : undefined}
+                onMouseEnter={() => canGenerateImage && setBtnHov(true)}
                 onMouseLeave={() => { setBtnHov(false); setBtnPressed(false); }}
-                onMouseDown={() => !loading && setBtnPressed(true)}
+                onMouseDown={() => canGenerateImage && setBtnPressed(true)}
                 onMouseUp={() => setBtnPressed(false)}
                 style={{
                   display: 'inline-flex', alignItems: 'center', height: '36px', borderRadius: '8px', paddingInline: '16px', gap: '4px',
@@ -1537,7 +1682,8 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
                   backgroundImage: 'linear-gradient(in oklab 107.5deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)',
                   backgroundOrigin: 'border-box',
                   border: '1px solid #FFFFFF33', outline: '1px solid #00000080',
-                  cursor: loading ? 'not-allowed' : 'pointer',
+                  cursor: canGenerateImage ? 'pointer' : 'not-allowed',
+                  opacity: canGenerateImage ? 1 : 0.55,
                   transition: 'background-color 0.10s',
                   flexShrink: 0,
                 }}
@@ -1553,7 +1699,7 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
                   </svg>
                 )}
                 <span style={{ fontSize: '14px', lineHeight: '18px', color: '#090909', fontFamily: FONT_MEDIUM, fontWeight: 500, whiteSpace: 'nowrap' }}>
-                  {loading ? '生成中…' : '生成分镜图'}
+                  {!model ? '暂无可用模型' : loading ? '生成中…' : '生成分镜图'}
                 </span>
               </div>
             </div>
@@ -1562,9 +1708,12 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
           {/* 右侧图片列表 */}
           <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
             <ImgUploadCard
+              assetPickerProps={assetPickerProps}
               onUpload={(file) => {
-                const url = URL.createObjectURL(file);
-                onSetGeneratedImages((prev) => [{ url, settled: false, id: url }, ...prev]);
+                const picked = file instanceof File
+                  ? { id: URL.createObjectURL(file), url: URL.createObjectURL(file), settled: false }
+                  : { id: file.id || file.url, url: file.url, settled: false };
+                onSetGeneratedImages((prev) => [picked, ...prev]);
               }}
             />
             {generatedImages.map((img, i) => (
@@ -1591,10 +1740,20 @@ function GenerateImagePanel({ shot, chars = [], scenes = [], props = [], onClose
   );
 }
 
-function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], props = [], onClose, onGenerate }) {
+function GenerateVideoPanel({
+  shot,
+  nextShot = null,
+  chars = [],
+  scenes = [],
+  props = [],
+  onClose,
+  onGenerate,
+  modelOptions = [],
+  assetPickerProps = {},
+}) {
   const [mode, setMode] = useState('all'); // 'all' | 'first-last' | 'multi'
-  const [model, setModel] = useState('Doubao-Seed-2.0-Pro');
-  const [resolution, setResolution] = useState('720P');
+  const [model, setModel] = useState('');
+  const [resolution, setResolution] = useState('');
   const [duration, setDuration] = useState('自动匹配');
   const [sound, setSound] = useState(true);
   const [prompt, setPrompt] = useState(shot?.description || '');
@@ -1610,19 +1769,39 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
   const [generatedVideos, setGeneratedVideos] = useState([]);
   const [viewerShot, setViewerShot] = useState(null);
 
+  useEffect(() => {
+    if (!modelOptions.some((item) => getOptionValue(item) === model)) {
+      setModel('');
+    }
+  }, [model, modelOptions]);
+
   async function handleGenerate() {
-    if (loading) return;
+    if (loading || !model || !resolution) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     setGeneratedVideos((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
-    const result = await onGenerate?.({ model, resolution, duration, sound, prompt });
+    const result = await onGenerate?.({
+      mode,
+      model,
+      resolution,
+      duration,
+      sound,
+      prompt,
+      firstFrame: refFirstFrame,
+      lastFrame: refLastFrame,
+      referenceVideo: refVideo,
+      referenceAudio: refAudio,
+      referenceImage: refImage,
+      referenceSubject: refSubject,
+    });
     setGeneratedVideos((prev) =>
       prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null } : item)
     );
     setLoading(false);
   }
 
-  const btnBg = loading ? 'rgba(45,195,225,0.60)' : btnPressed ? '#28b0cc' : btnHov ? '#32cde8' : '#2DC3E1';
+  const canGenerate = Boolean(model && resolution) && !loading;
+  const btnBg = !canGenerate ? '#FFFFFF14' : loading ? 'rgba(45,195,225,0.60)' : btnPressed ? '#28b0cc' : btnHov ? '#32cde8' : '#2DC3E1';
 
   return createPortal(
     <>
@@ -1685,15 +1864,15 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
             </div>
             </div>
 
-            <PanelSelect label="选择模型" value={model} options={['Doubao-Seed-2.0-Pro', 'Doubao-Seed-2.0-Lite', 'Kling 2.0']} onChange={setModel} />
+            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={setModel} />
 
             {/* 全能参考字段 */}
             {mode === 'all' && (
               <>
-                <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} />
-                <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} />
-                <PanelUploadSlot label="参考视频" accept="video/*" media={refVideo} onUpload={setRefVideo} onRemove={() => setRefVideo(null)} />
-                <PanelUploadSlot label="参考音频" accept="audio/*" media={refAudio} onUpload={setRefAudio} onRemove={() => setRefAudio(null)} />
+                <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} assetPickerProps={assetPickerProps} />
+                <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} assetPickerProps={assetPickerProps} />
+                <PanelUploadSlot label="参考视频" accept="video/*" media={refVideo} onUpload={setRefVideo} onRemove={() => setRefVideo(null)} assetPickerProps={assetPickerProps} />
+                <PanelUploadSlot label="参考音频" accept="audio/*" media={refAudio} onUpload={setRefAudio} onRemove={() => setRefAudio(null)} assetPickerProps={assetPickerProps} />
               </>
             )}
 
@@ -1705,6 +1884,7 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
                   media={refFirstFrame}
                   onUpload={setRefFirstFrame}
                   onRemove={() => setRefFirstFrame(null)}
+                  assetPickerProps={assetPickerProps}
                   shortcutLabel="使用当前分镜图"
                   shortcutImage={shot?.storyboardImage ?? null}
                   shortcutTooltip="当前分镜尚未生成分镜图"
@@ -1714,6 +1894,7 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
                   media={refLastFrame}
                   onUpload={setRefLastFrame}
                   onRemove={() => setRefLastFrame(null)}
+                  assetPickerProps={assetPickerProps}
                   shortcutLabel="使用下一分镜图"
                   shortcutImage={nextShot?.storyboardImage ?? null}
                   shortcutTooltip="下一分镜尚未生成分镜图"
@@ -1724,8 +1905,8 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
             {/* 多图参考字段 */}
             {mode === 'multi' && (
               <>
-                <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} />
-                <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} />
+                <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} assetPickerProps={assetPickerProps} />
+                <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} assetPickerProps={assetPickerProps} />
               </>
             )}
 
@@ -1741,10 +1922,10 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
             {/* 生成按钮 */}
             <div style={{ flexShrink: 0 }}>
               <div
-                onClick={loading ? undefined : handleGenerate}
-                onMouseEnter={() => !loading && setBtnHov(true)}
+                onClick={canGenerateVideo ? handleGenerate : undefined}
+                onMouseEnter={() => canGenerateVideo && setBtnHov(true)}
                 onMouseLeave={() => { setBtnHov(false); setBtnPressed(false); }}
-                onMouseDown={() => !loading && setBtnPressed(true)}
+                onMouseDown={() => canGenerateVideo && setBtnPressed(true)}
                 onMouseUp={() => setBtnPressed(false)}
                 style={{
                   display: 'inline-flex', alignItems: 'center', height: '36px', borderRadius: '8px', paddingInline: '16px', gap: '4px',
@@ -1752,7 +1933,8 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
                   backgroundImage: 'linear-gradient(in oklab 107.5deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)',
                   backgroundOrigin: 'border-box',
                   border: '1px solid #FFFFFF33', outline: '1px solid #00000080',
-                  cursor: loading ? 'not-allowed' : 'pointer',
+                  cursor: canGenerateVideo ? 'pointer' : 'not-allowed',
+                  opacity: canGenerateVideo ? 1 : 0.55,
                   transition: 'background-color 0.10s',
                   flexShrink: 0,
                 }}
@@ -1768,7 +1950,7 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
                   </svg>
                 )}
                 <span style={{ fontSize: '14px', lineHeight: '18px', color: '#090909', fontFamily: FONT_MEDIUM, fontWeight: 500, whiteSpace: 'nowrap' }}>
-                  {loading ? '生成中…' : '生成分镜视频'}
+                  {!model ? '暂无可用模型' : loading ? '生成中…' : '生成分镜视频'}
                 </span>
               </div>
             </div>
@@ -1777,9 +1959,12 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
           {/* 右侧视频列表 */}
           <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px', paddingLeft: '12px', paddingRight: '24px', paddingTop: '8px', paddingBottom: '8px', background: '#161616', height: '100%', boxSizing: 'border-box' }}>
             <VideoUploadCard
+              assetPickerProps={assetPickerProps}
               onUpload={(file) => {
-                const url = URL.createObjectURL(file);
-                setGeneratedVideos((prev) => [{ url, settled: false, id: url }, ...prev]);
+                const picked = file instanceof File
+                  ? { id: URL.createObjectURL(file), url: URL.createObjectURL(file), settled: false }
+                  : { id: file.id || file.url, url: file.url, name: file.name, settled: false };
+                setGeneratedVideos((prev) => [picked, ...prev]);
               }}
             />
             {generatedVideos.map((vid, i) => (
@@ -1817,7 +2002,7 @@ function GenerateVideoPanel({ shot, nextShot = null, chars = [], scenes = [], pr
 }
 
 // 视频上传占位卡
-function VideoUploadCard({ onUpload }) {
+function VideoUploadCard({ onUpload, assetPickerProps = {} }) {
   const [hovered, setHovered] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const fileInputRef = useRef(null);
@@ -1844,7 +2029,16 @@ function VideoUploadCard({ onUpload }) {
         <ImgUploadBtn label="本地上传" onClick={() => fileInputRef.current?.click()} />
         <ImgUploadBtn label="从资产库选择" onClick={() => setAssetPickerOpen(true)} />
       </div>
-      <AssetPickerModal accept="video" open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onConfirm={() => {}} />
+      <AssetPickerModal
+        accept="video"
+        open={assetPickerOpen}
+        onClose={() => setAssetPickerOpen(false)}
+        onConfirm={(assets) => {
+          const picked = assetToMedia(assets?.[0]);
+          if (picked) onUpload?.(picked);
+        }}
+        {...assetPickerProps}
+      />
     </>
   );
 }
@@ -3486,7 +3680,7 @@ function MediaIconBtn({ children, onClick }) {
   );
 }
 
-function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotMeta }) {
+function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotMeta, onFinalizeChange }) {
   const [hovered, setHovered] = useState(false);
   const [viewUrl, setViewUrl] = useState(null);
   const [viewerShot, setViewerShot] = useState(null);
@@ -3495,8 +3689,7 @@ function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotM
   function handleFileSelect(e) {
     const file = e.target.files[0];
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    onUpload({ id: url, url, name: file.name, type: file.type });
+    onUpload(file);
     e.target.value = '';
   }
 
@@ -3560,7 +3753,20 @@ function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotM
           }}>
             <MediaIconBtn onClick={(e) => { e.stopPropagation(); if (media?.url) {
               if (isVideo) {
-                setViewerShot({ videoUrl: media.url, filename: media.name, label: shotMeta?.label, prompt: shotMeta?.prompt, model: shotMeta?.model, resolution: shotMeta?.resolution, duration: shotMeta?.duration, aspectRatio: shotMeta?.aspectRatio, finalized: shotMeta?.finalized });
+                setViewerShot({
+                  id: shotMeta?.id,
+                  projectId: shotMeta?.projectId,
+                  videoUrl: media.url,
+                  filename: media.name,
+                  label: shotMeta?.label,
+                  prompt: shotMeta?.prompt,
+                  model: shotMeta?.model,
+                  resolution: shotMeta?.resolution,
+                  duration: shotMeta?.duration,
+                  aspectRatio: shotMeta?.aspectRatio,
+                  finalized: shotMeta?.finalized,
+                  genParams: shotMeta?.genParams,
+                });
               } else {
                 setViewUrl(media.url);
               }
@@ -3624,7 +3830,35 @@ function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotM
         )}
       </div>
       {viewUrl && <MediaViewModal url={viewUrl} onClose={() => setViewUrl(null)} />}
-      {viewerShot && <ShotViewerModal shot={viewerShot} onClose={() => setViewerShot(null)} />}
+      {viewerShot && (
+        <ShotViewerModal
+          shot={viewerShot}
+          onClose={() => setViewerShot(null)}
+          onFinalizeChange={(_shotId, finalized, updatedShot) => {
+            setViewerShot((prev) => {
+              if (!prev) return prev;
+              if (!updatedShot) {
+                return { ...prev, finalized };
+              }
+
+              return {
+                ...prev,
+                finalized: updatedShot.storyboardVideo?.finalized ?? finalized,
+                genParams: updatedShot.genParams,
+                videoUrl: updatedShot.storyboardVideo?.url || prev.videoUrl,
+                filename: updatedShot.storyboardVideo?.name || prev.filename,
+                model: updatedShot.storyboardVideo?.model || prev.model,
+                resolution: updatedShot.storyboardVideo?.resolution || prev.resolution,
+                duration: updatedShot.storyboardVideo?.duration ?? prev.duration,
+              };
+            });
+
+            if (updatedShot) {
+              onFinalizeChange?.(updatedShot);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -3898,7 +4132,17 @@ function MainRefColWrapper({ shot, onChange, chars }) {
 
 // ─── 媒体列容器 ───────────────────────────────────────────────────────────────
 
-function MediaColWrapper({ label, media, onUpload, accept, isVideo, isLast = false, onAIGenerate, shotMeta }) {
+function MediaColWrapper({
+  label,
+  media,
+  onUpload,
+  accept,
+  isVideo,
+  isLast = false,
+  onAIGenerate,
+  shotMeta,
+  onFinalizeChange,
+}) {
   return (
     <div style={{
       width: 'calc(15% - 1px)',
@@ -3921,6 +4165,7 @@ function MediaColWrapper({ label, media, onUpload, accept, isVideo, isLast = fal
         label={label}
         onAIGenerate={onAIGenerate}
         shotMeta={shotMeta}
+        onFinalizeChange={onFinalizeChange}
       />
     </div>
   );
@@ -3928,7 +4173,25 @@ function MediaColWrapper({ label, media, onUpload, accept, isVideo, isLast = fal
 
 // ─── 分镜行 ───────────────────────────────────────────────────────────────────
 
-function ShotRow({ shot, onChange, onAdd, onCopy, onDelete, chars, isDragging, onDragStart, onDragOver, onDrop, insertBefore, insertAfter, onGenerateImage, onGenerateVideo, globalVoiceParams, onSaveGlobalVoice }) {
+function ShotRow({
+  shot,
+  onChange,
+  onAdd,
+  onCopy,
+  onDelete,
+  chars,
+  isDragging,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  insertBefore,
+  insertAfter,
+  onGenerateImage,
+  onGenerateVideo,
+  globalVoiceParams,
+  onSaveGlobalVoice,
+  onFinalizeChange,
+}) {
   const [hovered, setHovered] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -3983,7 +4246,11 @@ function ShotRow({ shot, onChange, onAdd, onCopy, onDelete, chars, isDragging, o
         <MediaColWrapper
           label="分镜图"
           media={shot.storyboardImage}
-          onUpload={(m) => onChange({ ...shot, storyboardImage: m })}
+          onUpload={async (file) => {
+            if (!(file instanceof File)) return;
+            const updatedShot = await apiUploadFile(shot.projectId, shot.id, file);
+            onChange({ ...updatedShot, __skipRemoteUpdate: true });
+          }}
           accept=".jpg,.jpeg,.png,.webp,.gif,.bmp,.svg"
           isVideo={false}
           onAIGenerate={onGenerateImage}
@@ -3991,12 +4258,19 @@ function ShotRow({ shot, onChange, onAdd, onCopy, onDelete, chars, isDragging, o
         <MediaColWrapper
           label="分镜视频"
           media={shot.storyboardVideo}
-          onUpload={(m) => onChange({ ...shot, storyboardVideo: m })}
-          accept=".mp4,.webm,.mov,.avi,.mkv"
+          onUpload={async (file) => {
+            if (!(file instanceof File)) return;
+            const updatedShot = await apiUploadVideo(shot.projectId, shot.id, file);
+            onChange({ ...updatedShot, __skipRemoteUpdate: true });
+          }}
+          accept=".mp4,.webm,.mov"
           isVideo={true}
           isLast={true}
           onAIGenerate={onGenerateVideo}
+          onFinalizeChange={onFinalizeChange}
           shotMeta={{
+            id: shot.id,
+            projectId: shot.projectId,
             label: `镜头 ${String(shot.number).padStart(2, '0')}`,
             prompt: shot.description,
             model: shot.storyboardVideo?.model ?? '—',
@@ -4004,6 +4278,7 @@ function ShotRow({ shot, onChange, onAdd, onCopy, onDelete, chars, isDragging, o
             duration: shot.params?.duration ? parseFloat(shot.params.duration) : undefined,
             aspectRatio: '16:9',
             finalized: shot.storyboardVideo?.finalized ?? false,
+            genParams: shot.genParams,
           }}
         />
       </div>
@@ -4022,54 +4297,30 @@ function ShotRow({ shot, onChange, onAdd, onCopy, onDelete, chars, isDragging, o
   );
 }
 
-// ─── 默认数据 ─────────────────────────────────────────────────────────────────
-
-function makeShot(number, overrides = {}) {
-  return {
-    id: `shot-${number}-${Date.now()}-${Math.random()}`,
-    number,
-    description: '',
-    params: { framing: '远景', cameraMotion: '固定', angle: '平视', composition: '三分线构图', duration: '3s' },
-    lightShadow: '',
-    ambientSound: '',
-    narration: { segments: [] },
-    mainRefs: [],
-    storyboardImage: null,
-    storyboardVideo: null,
-    ...overrides,
-  };
+const EPISODES = [];
+function replaceShotInList(list, nextShot) {
+  return list.map((item) => (item.id === nextShot.id ? nextShot : item));
 }
-
-const INITIAL_SHOTS = [
-  makeShot(1, {
-    description: '夜晚，城市街道，霓虹灯闪烁。主角独自走在雨中，雨水打湿了他的外套，他停下脚步，抬头望向远处的高楼大厦，若有所思。',
-    params: { framing: '远景', cameraMotion: '缓慢拉近', angle: '平视', composition: '三分线构图', duration: '3s' },
-    lightShadow: '全局柔光，阳光穿过树叶缝隙',
-    ambientSound: '微微的风声',
-  }),
-  makeShot(2, {
-    description: '室内，咖啡馆，午后阳光斜射进来。女主角坐在窗边，手捧咖啡，目光落在窗外的行人身上，嘴角微微上扬。',
-    params: { framing: '中景', cameraMotion: '固定', angle: '平视', composition: '三分线构图', duration: '3s' },
-    lightShadow: '全局柔光，阳光穿过树叶缝隙',
-    ambientSound: '微微的风声',
-  }),
-  makeShot(3, {
-    description: '黄昏，公园小径，落叶飘零。两人并肩而行，偶尔对视，空气中弥漫着淡淡的暧昧与不舍。',
-    params: { framing: '全景', cameraMotion: '跟随', angle: '平视', composition: '三分线构图', duration: '3s' },
-    lightShadow: '黄昏暖光',
-    ambientSound: '微微的风声',
-  }),
-];
 
 // ─── 主页面 ───────────────────────────────────────────────────────────────────
 
-const EPISODES = [];
-
-export default function StoryboardPage({ projectName = '两只老虎的奇遇', chars = [], scenes = [], props = [], episodes = EPISODES, onUnlockStep, onVideoGenerated }) {
-  const activeEpisodes = episodes.length > 0 ? episodes : EPISODES;
+export default function StoryboardPage({
+  projectId = '',
+  projectName = '',
+  chars = [],
+  scenes = [],
+  props = [],
+  episodes = EPISODES,
+  selectedEpisodeId = null,
+  onUnlockStep,
+  onVideoGenerated,
+}) {
+  const availableEpisodes = episodes.length > 0 ? episodes : EPISODES;
   const [shots, setShots] = useState([]);
   const [globalVoiceParams, setGlobalVoiceParams] = useState({});
-  const [episode, setEpisode] = useState(() => activeEpisodes[0] ?? '第一集');
+  const [activeEpisodeId, setActiveEpisodeId] = useState(
+    () => selectedEpisodeId || getEpisodeValue(availableEpisodes[0]) || null,
+  );
   const [dragId, setDragId] = useState(null);
   const [overId, setOverId] = useState(null);
   const [generatingImages, setGeneratingImages] = useState(false);
@@ -4080,20 +4331,100 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
   const [batchExpanded, setBatchExpanded] = useState(false);
   const batchBtnRef = useRef(null);
   const [showDownloadModal, setShowDownloadModal] = useState(false);
-  // 单镜头生成面板
-  const [imagePanel, setImagePanel] = useState(null); // { shot }
-  const [videoPanel, setVideoPanel] = useState(null); // { shot }
-  const [genImageHistoryMap, setGenImageHistoryMap] = useState({}); // { [shotId]: generatedImages[] }
+  const [imagePanel, setImagePanel] = useState(null);
+  const [videoPanel, setVideoPanel] = useState(null);
+  const [genImageHistoryMap, setGenImageHistoryMap] = useState({});
+  const [imageModelOptions, setImageModelOptions] = useState([]);
+  const [videoModelOptions, setVideoModelOptions] = useState([]);
+  const [projectAssets, setProjectAssets] = useState(() => emptyProjectAssetGroups());
+  const [creativeAssets, setCreativeAssets] = useState(() => emptyCreativeAssetGroups());
 
-  useEffect(() => {
-    apiGetShots(episode).then(setShots);
-  }, [episode]);
+  const activeEpisodeIndex = availableEpisodes.findIndex(
+    (episode) => getEpisodeValue(episode) === activeEpisodeId,
+  );
 
-  useEffect(() => {
-    if (activeEpisodes.length > 0 && !activeEpisodes.includes(episode)) {
-      setEpisode(activeEpisodes[0]);
+  function showToast(msg, type = 'success') {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 2500);
+  }
+
+  const refreshShots = useCallback(async () => {
+    if (!projectId) {
+      setShots([]);
+      return;
     }
-  }, [activeEpisodes]);
+
+    try {
+      const list = await apiGetShots(projectId, activeEpisodeId || undefined);
+      setShots(list);
+    } catch (error) {
+      setShots([]);
+      showToast(error?.message || '分镜加载失败', 'warning');
+    }
+  }, [projectId, activeEpisodeId]);
+
+  useEffect(() => {
+    refreshShots();
+  }, [refreshShots]);
+
+  useEffect(() => {
+    if (selectedEpisodeId) {
+      setActiveEpisodeId(selectedEpisodeId);
+      return;
+    }
+
+    if (
+      availableEpisodes.length > 0 &&
+      !availableEpisodes.some((episode) => getEpisodeValue(episode) === activeEpisodeId)
+    ) {
+      setActiveEpisodeId(getEpisodeValue(availableEpisodes[0]) || null);
+    }
+  }, [selectedEpisodeId, availableEpisodes, activeEpisodeId]);
+
+  useEffect(() => {
+    apiGetModels('image').then(setImageModelOptions).catch(() => setImageModelOptions([]));
+    apiGetModels('video').then(setVideoModelOptions).catch(() => setVideoModelOptions([]));
+  }, []);
+
+  useEffect(() => {
+    if (!projectId) {
+      setProjectAssets(emptyProjectAssetGroups());
+      setCreativeAssets(emptyCreativeAssetGroups());
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadAssetPickerData() {
+      try {
+        const [nextProjectAssets, nextCreativeAssets] = await Promise.all([
+          apiGetProjectAssets(projectId),
+          apiGetCreativeAssets(),
+        ]);
+
+        if (cancelled) return;
+        setProjectAssets(nextProjectAssets);
+        setCreativeAssets(nextCreativeAssets);
+      } catch (error) {
+        if (cancelled) return;
+        setProjectAssets(emptyProjectAssetGroups());
+        setCreativeAssets(emptyCreativeAssetGroups());
+        showToast(error?.message || '资产加载失败', 'warning');
+      }
+    }
+
+    loadAssetPickerData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  const assetPickerProps = {
+    projects: projectId ? [{ id: projectId, name: projectName || '当前项目' }] : [],
+    projectAssetsMap: projectId ? { [projectId]: projectAssets } : {},
+    creativeAssets,
+  };
 
   useEffect(() => {
     if (!batchExpanded) return;
@@ -4106,47 +4437,48 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
     return () => document.removeEventListener('mousedown', handleMouseDown);
   }, [batchExpanded]);
 
-  function showToast(msg, type = 'success') {
-    setToast({ msg, type });
-    setTimeout(() => setToast(null), 2500);
-  }
-
-  async function startBatchGenImages() {
-    if (generatingImages) return;
+  async function startBatchGenImages(params = {}) {
+    if (generatingImages || !projectId) return;
     setGeneratingImages(true);
-    const ids = shots.map((s) => s.id);
-    for (const id of ids) {
-      await new Promise((r) => setTimeout(r, 800));
-      const mockUrl = `https://picsum.photos/seed/${id}/400/225`;
-      setShots((prev) =>
-        prev.map((s) =>
-          s.id === id && !s.storyboardImage
-            ? { ...s, storyboardImage: { id: mockUrl, url: mockUrl, name: 'generated.jpg', type: 'image/jpeg' } }
-            : s
-        )
-      );
+
+    try {
+      for (const shot of shots) {
+        const updatedShot = await apiGenerateImage(projectId, shot.id, {
+          model: params.model,
+          resolution: params.resolution,
+          prompt: shot.description,
+        });
+        setShots((prev) => replaceShotInList(prev, updatedShot));
+      }
+      showToast('分镜图生成完成');
+    } catch (error) {
+      showToast(error?.message || '分镜图生成失败', 'warning');
+    } finally {
+      setGeneratingImages(false);
     }
-    setGeneratingImages(false);
-    showToast('分镜图生成完成');
   }
 
-  async function startBatchGenVideos() {
-    if (generatingVideos) return;
+  async function startBatchGenVideos(params = {}) {
+    if (generatingVideos || !projectId) return;
     setGeneratingVideos(true);
-    const ids = shots.map((s) => s.id);
-    for (const id of ids) {
-      await new Promise((r) => setTimeout(r, 1200));
-      setShots((prev) =>
-        prev.map((s) =>
-          s.id === id && !s.storyboardVideo
-            ? { ...s, storyboardVideo: { id: `vid-${id}`, url: '', name: 'generated.mp4', type: 'video/mp4', pending: true } }
-            : s
-        )
-      );
+
+    try {
+      for (const shot of shots) {
+        const updatedShot = await apiGenerateVideo(projectId, shot.id, {
+          model: params.model,
+          quality: params.quality,
+          sound: params.sound,
+          prompt: shot.description,
+        });
+        setShots((prev) => replaceShotInList(prev, updatedShot));
+      }
+      onVideoGenerated?.(activeEpisodeIndex);
+      showToast('分镜视频生成完成');
+    } catch (error) {
+      showToast(error?.message || '分镜视频生成失败', 'warning');
+    } finally {
+      setGeneratingVideos(false);
     }
-    setGeneratingVideos(false);
-    onVideoGenerated?.(activeEpisodes.indexOf(episode));
-    showToast('分镜视频生成完成');
   }
 
   function handleBatchDownload() {
@@ -4177,53 +4509,87 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
     if (shots.length > 0) onUnlockStep?.('storyboard');
   }, [shots.length]);
 
-  function updateShot(id, next) {
-    setShots((prev) => prev.map((s) => (s.id === id ? next : s)));
-    // TODO: apiUpdateShot(id, next)
+  async function updateShot(id, next) {
+    const nextShot = next?.__skipRemoteUpdate
+      ? { ...next, __skipRemoteUpdate: undefined }
+      : next;
+    setShots((prev) => prev.map((s) => (s.id === id ? nextShot : s)));
+
+    if (next?.__skipRemoteUpdate || !projectId) return;
+
+    try {
+      const updatedShot = await apiUpdateShot(projectId, id, {
+        ...nextShot,
+        globalVoiceParams,
+      });
+      setShots((prev) => replaceShotInList(prev, updatedShot));
+    } catch (error) {
+      await refreshShots();
+      showToast(error?.message || '分镜保存失败', 'warning');
+    }
   }
 
-  function addShotAfter(id) {
-    setShots((prev) => {
-      const idx = prev.findIndex((s) => s.id === id);
-      const newShot = makeShot(0);
-      const next = [...prev.slice(0, idx + 1), newShot, ...prev.slice(idx + 1)];
-      // TODO: apiCreateShot(episodeId, newShot)
-      return next.map((s, i) => ({ ...s, number: i + 1 }));
-    });
+  async function addShotAfter(id) {
+    if (!projectId) return;
+
+    try {
+      await apiCreateShot(projectId, {
+        episodeId: activeEpisodeId || null,
+        anchorShotId: id,
+        position: 'below',
+      });
+      await refreshShots();
+    } catch (error) {
+      showToast(error?.message || '新增镜头失败', 'warning');
+    }
   }
 
-  function copyShot(id) {
-    setShots((prev) => {
-      const idx = prev.findIndex((s) => s.id === id);
-      const copy = { ...prev[idx], id: `shot-copy-${Date.now()}` };
-      const next = [...prev.slice(0, idx + 1), copy, ...prev.slice(idx + 1)];
-      // TODO: apiCreateShot(episodeId, copy)
-      return next.map((s, i) => ({ ...s, number: i + 1 }));
-    });
+  async function copyShot(id) {
+    if (!projectId) return;
+
+    try {
+      await apiCreateShot(projectId, {
+        episodeId: activeEpisodeId || null,
+        anchorShotId: id,
+        position: 'below',
+        cloneFromShotId: id,
+      });
+      await refreshShots();
+    } catch (error) {
+      showToast(error?.message || '复制镜头失败', 'warning');
+    }
   }
 
-  function deleteShot(id) {
-    // TODO: apiDeleteShot(id)
-    setShots((prev) => {
-      const next = prev.filter((s) => s.id !== id);
-      return next.map((s, i) => ({ ...s, number: i + 1 }));
-    });
+  async function deleteShot(id) {
+    if (!projectId) return;
+
+    try {
+      await apiDeleteShot(projectId, id);
+      await refreshShots();
+    } catch (error) {
+      showToast(error?.message || '删除镜头失败', 'warning');
+    }
   }
 
-  function addNewShot() {
-    setShots((prev) => {
-      const newShot = makeShot(prev.length + 1);
-      // TODO: apiCreateShot(episodeId, newShot)
-      return [...prev, newShot];
-    });
+  async function addNewShot() {
+    if (!projectId) return;
+
+    try {
+      await apiCreateShot(projectId, {
+        episodeId: activeEpisodeId || null,
+      });
+      await refreshShots();
+    } catch (error) {
+      showToast(error?.message || '新增镜头失败', 'warning');
+    }
   }
 
-  function handleDrop(targetId) {
+  async function handleDrop(targetId) {
     if (!dragId || dragId === targetId) { setDragId(null); setOverId(null); return; }
-    setShots((prev) => {
-      const dragIdx = prev.findIndex((s) => s.id === dragId);
-      if (dragIdx === -1) return prev;
-      const next = [...prev];
+    const reorderedShots = (() => {
+      const dragIdx = shots.findIndex((s) => s.id === dragId);
+      if (dragIdx === -1) return shots;
+      const next = [...shots];
       const [dragged] = next.splice(dragIdx, 1);
       if (targetId === '__before_first') {
         next.unshift(dragged);
@@ -4231,11 +4597,22 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
         next.push(dragged);
       } else {
         const targetIdx = next.findIndex((s) => s.id === targetId);
-        if (targetIdx === -1) return prev;
+        if (targetIdx === -1) return shots;
         next.splice(targetIdx, 0, dragged);
       }
       return next.map((s, i) => ({ ...s, number: i + 1 }));
-    });
+    })();
+    setShots(reorderedShots);
+
+    if (projectId) {
+      try {
+        await apiReorderShots(projectId, reorderedShots.map((shot) => shot.id));
+      } catch (error) {
+        await refreshShots();
+        showToast(error?.message || '分镜排序失败', 'warning');
+      }
+    }
+
     setDragId(null);
     setOverId(null);
   }
@@ -4266,7 +4643,7 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
             <path d="M5.5 3.5L9 7L5.5 10.5" stroke="#FFFFFF40" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <EpisodeSelector episodes={activeEpisodes} value={episode} onChange={setEpisode} />
+          <EpisodeSelector episodes={availableEpisodes} value={activeEpisodeId} onChange={setActiveEpisodeId} />
         </div>
         <div ref={batchBtnRef} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {batchExpanded ? (
@@ -4324,6 +4701,7 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
             onGenerateVideo={() => setVideoPanel({ shot, nextShot: shots[idx + 1] ?? null })}
             globalVoiceParams={globalVoiceParams}
             onSaveGlobalVoice={(role, params) => setGlobalVoiceParams((prev) => ({ ...prev, [role]: params }))}
+            onFinalizeChange={(updatedShot) => updateShot(shot.id, { ...updatedShot, __skipRemoteUpdate: true })}
           />
         ))}
         {/* bottom sentinel — drop zone for placing after the last card */}
@@ -4371,14 +4749,14 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
       <BatchImageModal
         shotCount={shots.length}
         onClose={() => setShowImageModal(false)}
-        onConfirm={() => startBatchGenImages()}
+        onConfirm={startBatchGenImages}
       />
     )}
     {showVideoModal && (
       <BatchVideoModal
         shotCount={shots.length}
         onClose={() => setShowVideoModal(false)}
-        onConfirm={() => startBatchGenVideos()}
+        onConfirm={startBatchGenVideos}
       />
     )}
     {showDownloadModal && (
@@ -4405,6 +4783,8 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
         chars={chars}
         scenes={scenes}
         props={props}
+        assetPickerProps={assetPickerProps}
+        modelOptions={imageModelOptions}
         generatedImages={genImageHistoryMap[imagePanel.shot?.id] ?? []}
         onSetGeneratedImages={(updater) => {
           const shotId = imagePanel.shot?.id;
@@ -4416,16 +4796,36 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
         onClose={() => setImagePanel(null)}
         onGenerate={async (params) => {
           const shot = imagePanel.shot;
-          // TODO: 替换为真实接口 apiGenerateImage(shot.id, params)
-          // const { imageUrl } = await apiGenerateImage(shot.id, params);
-          await new Promise((r) => setTimeout(r, 1000));
-          const mockUrl = `https://picsum.photos/seed/${shot.id}/400/225`;
-          setShots((prev) => prev.map((s) => s.id === shot.id && !s.storyboardImage
-            ? { ...s, storyboardImage: { id: mockUrl, url: mockUrl, name: 'generated.jpg', type: 'image/jpeg' } }
-            : s
-          ));
+          let latestShot = shot;
+
+          if (Array.isArray(params.refImages) && params.refImages.length > 0) {
+            latestShot = await apiUpdateShot(projectId, shot.id, {
+              mainRefs: params.refImages,
+            });
+            setShots((prev) => replaceShotInList(prev, latestShot));
+            setImagePanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: latestShot } : prev));
+          }
+
+          const updatedShot = await apiGenerateImage(projectId, latestShot.id, params);
+          setShots((prev) => replaceShotInList(prev, updatedShot));
+          setImagePanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: updatedShot } : prev));
+          setGenImageHistoryMap((prev) => {
+            const shotId = shot.id;
+            const current = prev[shotId] ?? [];
+            return {
+              ...prev,
+              [shotId]: [
+                {
+                  id: updatedShot.storyboardImage?.id || updatedShot.id,
+                  url: updatedShot.storyboardImage?.url || null,
+                  settled: true,
+                },
+                ...current.filter((item) => item.url !== updatedShot.storyboardImage?.url),
+              ],
+            };
+          });
           showToast('分镜图生成完成');
-          return { url: mockUrl };
+          return { url: updatedShot.storyboardImage?.url || null };
         }}
       />
     )}
@@ -4436,20 +4836,27 @@ export default function StoryboardPage({ projectName = '两只老虎的奇遇', 
         chars={chars}
         scenes={scenes}
         props={props}
+        assetPickerProps={assetPickerProps}
+        modelOptions={videoModelOptions}
         onClose={() => setVideoPanel(null)}
         onGenerate={async (params) => {
           const shot = videoPanel.shot;
-          // TODO: 替换为真实接口 apiGenerateVideo(shot.id, params)
-          // const { videoUrl } = await apiGenerateVideo(shot.id, params);
-          await new Promise((r) => setTimeout(r, 1200));
-          const mockUrl = `https://www.w3schools.com/html/mov_bbb.mp4`;
-          setShots((prev) => prev.map((s) => s.id === shot.id && !s.storyboardVideo
-            ? { ...s, storyboardVideo: { id: `vid-${shot.id}`, url: mockUrl, name: 'generated.mp4', type: 'video/mp4' } }
-            : s
-          ));
+          const nextMainRefs = [params.referenceSubject, params.referenceImage].filter(Boolean);
+
+          if (nextMainRefs.length > 0) {
+            const shotWithRefs = await apiUpdateShot(projectId, shot.id, {
+              mainRefs: nextMainRefs,
+            });
+            setShots((prev) => replaceShotInList(prev, shotWithRefs));
+            setVideoPanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: shotWithRefs } : prev));
+          }
+
+          const updatedShot = await apiGenerateVideo(projectId, shot.id, params);
+          setShots((prev) => replaceShotInList(prev, updatedShot));
+          setVideoPanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: updatedShot } : prev));
           showToast('分镜视频生成完成');
-          onVideoGenerated?.(activeEpisodes.indexOf(episode));
-          return { url: mockUrl };
+          onVideoGenerated?.(activeEpisodeIndex);
+          return { url: updatedShot.storyboardVideo?.url || null };
         }}
       />
     )}

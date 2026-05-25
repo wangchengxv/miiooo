@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiUpdateUser, apiUploadAvatar, apiDeleteAccount } from '../api/user';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -84,6 +84,62 @@ function ProfileField({ label, value, onChange, placeholder }) {
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
         />
+      </div>
+    </div>
+  );
+}
+
+function ReadonlyField({ label, value, hint }) {
+  if (!value) return null;
+
+  return (
+    <div
+      className="flex items-center w-full rounded-[8px]"
+      style={{ padding: '10px 16px', gap: '0' }}
+    >
+      <span
+        style={{
+          fontFamily: FONT_REGULAR,
+          fontSize: '14px',
+          lineHeight: '20px',
+          color: 'rgba(255,255,255,0.4)',
+          width: '60px',
+          textAlign: 'left',
+        }}
+      >
+        {label}
+      </span>
+      <div
+        className="flex-1 flex flex-col rounded-[6px]"
+        style={{
+          border: '1px solid rgba(255,255,255,0.08)',
+          background: 'rgba(255,255,255,0.03)',
+          padding: '7px 10px',
+          gap: '2px',
+        }}
+      >
+        <span
+          style={{
+            fontFamily: FONT_REGULAR,
+            fontSize: '14px',
+            lineHeight: '20px',
+            color: 'rgba(255,255,255,0.55)',
+          }}
+        >
+          {value}
+        </span>
+        {hint ? (
+          <span
+            style={{
+              fontFamily: FONT_REGULAR,
+              fontSize: '12px',
+              lineHeight: '16px',
+              color: 'rgba(255,255,255,0.3)',
+            }}
+          >
+            {hint}
+          </span>
+        ) : null}
       </div>
     </div>
   );
@@ -226,16 +282,58 @@ function DeleteConfirmDialog({ onConfirm, onCancel }) {
   );
 }
 
-export default function ProfileModal({ open, onClose, userId, phone, wechat, userName }) {
+export default function ProfileModal({
+  open,
+  onClose,
+  onSaved,
+  onAccountDeleted,
+  userId,
+  phone,
+  wechat,
+  userName,
+  avatarUrl: initialAvatarUrl,
+}) {
   const [nameVal, setNameVal] = useState(userName || '');
-  const [phoneVal, setPhoneVal] = useState(phone || '');
-  const [wechatVal, setWechatVal] = useState(wechat || '');
+  const [avatarUrl, setAvatarUrl] = useState(initialAvatarUrl || null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
-  const [avatarUrl, setAvatarUrl] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState({ type: '', message: '' });
+
+  useEffect(() => {
+    if (!open) return;
+    setNameVal(userName || '');
+    setAvatarUrl(initialAvatarUrl || null);
+    setDeleteConfirm(false);
+    setSaving(false);
+    setStatus({ type: '', message: '' });
+  }, [open, userName, initialAvatarUrl]);
 
   const handleClose = () => {
-    apiUpdateUser({ name: nameVal, phone: phoneVal, wechat: wechatVal });
+    if (saving) return;
     onClose?.();
+  };
+
+  const handleSave = async () => {
+    const normalizedName = nameVal.trim();
+    if (!normalizedName) {
+      setStatus({ type: 'error', message: '用户名不能为空' });
+      return;
+    }
+
+    try {
+      setSaving(true);
+      setStatus({ type: '', message: '' });
+      const nextUser = await apiUpdateUser({
+        name: normalizedName,
+        avatarUrl,
+      });
+      setStatus({ type: 'success', message: '个人信息已保存' });
+      onSaved?.(nextUser || { name: normalizedName, avatarUrl });
+    } catch (error) {
+      setStatus({ type: 'error', message: error?.message || '保存失败，请稍后重试' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (!open) return null;
@@ -284,6 +382,7 @@ export default function ProfileModal({ open, onClose, userId, phone, wechat, use
             className="flex items-center justify-center border-0 cursor-pointer rounded-[6px]"
             style={{ width: '28px', height: '28px', background: 'transparent', padding: 0 }}
             onClick={handleClose}
+            disabled={saving}
           >
             <CloseIcon />
           </button>
@@ -299,27 +398,108 @@ export default function ProfileModal({ open, onClose, userId, phone, wechat, use
             gap: '8px',
           }}
         >
-          <AvatarEditButton avatarSrc={avatarUrl} onAvatarChange={setAvatarUrl} />
-          <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '20px', color: 'rgba(255,255,255,0.85)' }}>
-            {userName}
-          </span>
-          <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.3)' }}>
-            ID：{userId}
-          </span>
+          <AvatarEditButton
+            avatarSrc={avatarUrl}
+            onAvatarChange={(nextAvatarUrl) => {
+              setAvatarUrl(nextAvatarUrl);
+              setStatus({ type: '', message: '' });
+            }}
+          />
+          {nameVal ? (
+            <span style={{ fontFamily: FONT_MEDIUM, fontWeight: 500, fontSize: '14px', lineHeight: '20px', color: 'rgba(255,255,255,0.85)' }}>
+              {nameVal}
+            </span>
+          ) : null}
+          {userId ? (
+            <span style={{ fontFamily: FONT_REGULAR, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.3)' }}>
+              ID：{userId}
+            </span>
+          ) : null}
         </div>
 
         {/* Rows */}
         <div style={{ display: 'flex', flexDirection: 'column', padding: '4px 8px 12px 8px' }}>
-          <ProfileField label="用户名" value={nameVal} onChange={(e) => setNameVal(e.target.value)} placeholder="请输入用户名" />
-          <ProfileField label="手机号" value={phoneVal} onChange={(e) => setPhoneVal(e.target.value)} placeholder="请输入手机号" />
-          <ProfileField label="微信" value={wechatVal} onChange={(e) => setWechatVal(e.target.value)} placeholder="未绑定，点击绑定" />
+          <ProfileField
+            label="用户名"
+            value={nameVal}
+            onChange={(e) => {
+              setNameVal(e.target.value);
+              setStatus({ type: '', message: '' });
+            }}
+            placeholder="请输入用户名"
+          />
+          <ReadonlyField label="手机号" value={phone} hint="当前版本暂不支持在此处修改手机号" />
+          <ReadonlyField label="微信" value={wechat} hint="当前版本暂未接通微信绑定能力" />
+          <div
+            style={{
+              margin: '4px 16px 0 76px',
+              minHeight: '16px',
+              fontFamily: FONT_REGULAR,
+              fontSize: '12px',
+              lineHeight: '16px',
+              color: status.type === 'error'
+                ? 'rgba(247,95,95,1)'
+                : status.type === 'success'
+                  ? 'rgba(122,229,185,0.95)'
+                  : 'rgba(255,255,255,0.3)',
+            }}
+          >
+            {status.message || '支持随时修改昵称和头像，保存后顶部账户信息会立即刷新'}
+          </div>
+          <div style={{ display: 'flex', gap: '8px', padding: '16px 16px 0 76px' }}>
+            <button
+              type="button"
+              onClick={handleClose}
+              disabled={saving}
+              style={{
+                flex: 1,
+                height: '36px',
+                borderRadius: '8px',
+                border: '1px solid rgba(255,255,255,0.12)',
+                background: 'transparent',
+                cursor: saving ? 'default' : 'pointer',
+                fontFamily: FONT_REGULAR,
+                fontSize: '14px',
+                lineHeight: '20px',
+                color: 'rgba(255,255,255,0.7)',
+                opacity: saving ? 0.5 : 1,
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={saving}
+              style={{
+                flex: 1,
+                height: '36px',
+                borderRadius: '8px',
+                border: '1px solid rgba(255,255,255,0.2)',
+                background: 'rgba(45,195,225,0.9)',
+                cursor: saving ? 'default' : 'pointer',
+                fontFamily: FONT_REGULAR,
+                fontSize: '14px',
+                lineHeight: '20px',
+                color: '#090909',
+                opacity: saving ? 0.7 : 1,
+              }}
+            >
+              {saving ? '保存中...' : '保存修改'}
+            </button>
+          </div>
           <div style={{ height: '20px' }} />
           <DangerRow label="注销账号" value="永久删除账号及所有数据" onClick={() => setDeleteConfirm(true)} />
         </div>
       </div>
       {deleteConfirm && (
         <DeleteConfirmDialog
-          onConfirm={async () => { await apiDeleteAccount(); setDeleteConfirm(false); onClose?.(); }}
+          onConfirm={async () => {
+            await apiDeleteAccount();
+            setDeleteConfirm(false);
+            onAccountDeleted?.();
+            onClose?.();
+          }}
           onCancel={() => setDeleteConfirm(false)}
         />
       )}
@@ -330,14 +510,19 @@ export default function ProfileModal({ open, onClose, userId, phone, wechat, use
 function AvatarEditButton({ avatarSrc, onAvatarChange }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef(null);
 
   const handleFileChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const result = await apiUploadAvatar(file);
-    // TODO: 接口就绪后 result.avatarUrl 为真实 URL，届时头像将实时更新
-    if (result?.avatarUrl) onAvatarChange(result.avatarUrl);
+    try {
+      setUploading(true);
+      const result = await apiUploadAvatar(file);
+      if (result?.avatarUrl) onAvatarChange(result.avatarUrl);
+    } finally {
+      setUploading(false);
+    }
     e.target.value = '';
   };
 
@@ -350,7 +535,11 @@ function AvatarEditButton({ avatarSrc, onAvatarChange }) {
       onMouseLeave={() => { setHovered(false); setPressed(false); }}
       onMouseDown={() => setPressed(true)}
       onMouseUp={() => setPressed(false)}
-      onClick={() => fileInputRef.current?.click()}
+      onClick={() => {
+        if (!uploading) {
+          fileInputRef.current?.click();
+        }
+      }}
     >
       <input
         ref={fileInputRef}
@@ -374,7 +563,11 @@ function AvatarEditButton({ avatarSrc, onAvatarChange }) {
             transition: 'background 120ms',
           }}
         >
-          {hovered && (
+          {uploading ? (
+            <span style={{ fontFamily: FONT_REGULAR, fontSize: '10px', lineHeight: '14px', color: '#FFFFFF' }}>
+              上传中
+            </span>
+          ) : hovered && (
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
               <path d="M13.5 3.5L16.5 6.5L7 16H4V13L13.5 3.5Z" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>

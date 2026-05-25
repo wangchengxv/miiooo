@@ -510,6 +510,9 @@ function ProjectCard({ project, onRename, onDelete, onOpen }) {
   const [pressed, setPressed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const moreRef = useRef(null);
+  const normalizedCover = typeof project?.cover === 'string' ? project.cover.trim() : project?.cover;
+  const hasCover = Boolean(normalizedCover);
+  const coverSrc = hasCover ? normalizedCover : defaultCover;
 
   function handleMoreClick(e) {
     e.stopPropagation();
@@ -547,11 +550,11 @@ function ProjectCard({ project, onRename, onDelete, onOpen }) {
           inset: 0,
           borderRadius: '8px',
           overflow: 'hidden',
-          background: project.cover ? 'transparent' : '#2A2B2B',
+          background: hasCover ? 'transparent' : '#2A2B2B',
         }}
       >
         <img
-          src={project.cover || defaultCover}
+          src={coverSrc}
           alt=""
           style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
         />

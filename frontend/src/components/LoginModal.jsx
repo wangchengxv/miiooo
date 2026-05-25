@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { sendVerificationCode, loginWithPhone, bindPhone } from '../api/auth';
+import { sendVerificationCode, loginWithPhone, loginWithPassword, bindPhone } from '../api/auth';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -162,13 +162,40 @@ function Tabs({ tab, onChange }) {
   );
 }
 
-function SendCodeButton({ phone }) {
+function SendCodeButton({ phone, onStatusChange }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const [sending, setSending] = useState(false);
 
   const backgroundColor = pressed ? '#111111' : hovered ? '#1D1E1E' : '#161616';
   const borderColor = pressed ? '#FFFFFF14' : hovered ? '#FFFFFF1F' : '#FFFFFF0D';
   const textColor = pressed ? '#FFFFFF99' : hovered ? '#FFFFFF' : '#FFFFFFCC';
+
+  const handleClick = async () => {
+    if (sending) return;
+    const normalizedPhone = phone.trim();
+    if (!/^\d{11}$/.test(normalizedPhone)) {
+      onStatusChange?.({ type: 'error', message: '请输入正确的 11 位手机号后再获取验证码' });
+      return;
+    }
+
+    try {
+      setSending(true);
+      const result = await sendVerificationCode(normalizedPhone);
+      const debugMessage = result.debugCode ? `，测试验证码：${result.debugCode}` : '';
+      onStatusChange?.({
+        type: 'success',
+        message: `${result.message}${debugMessage}`,
+      });
+    } catch (error) {
+      onStatusChange?.({
+        type: 'error',
+        message: error?.message || '验证码发送失败，请稍后重试',
+      });
+    } finally {
+      setSending(false);
+    }
+  };
 
   return (
     <button
@@ -196,14 +223,16 @@ function SendCodeButton({ phone }) {
       }}
       onMouseDown={() => setPressed(true)}
       onMouseUp={() => setPressed(false)}
-      onClick={() => sendVerificationCode(phone)}
+      onClick={handleClick}
     >
-      <div style={{ fontFamily: FONT, color: textColor, fontSize: 12, lineHeight: '16px', transition: 'color 120ms ease' }}>获取</div>
+      <div style={{ fontFamily: FONT, color: textColor, fontSize: 12, lineHeight: '16px', transition: 'color 120ms ease' }}>
+        {sending ? '发送中' : '获取'}
+      </div>
     </button>
   );
 }
 
-function TextInput({ placeholder, value, onChange, suffix }) {
+function TextInput({ placeholder, value, onChange, suffix, type = 'text', autoComplete = 'off' }) {
   const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
 
@@ -233,6 +262,8 @@ function TextInput({ placeholder, value, onChange, suffix }) {
       onMouseLeave={() => setHovered(false)}
     >
       <input
+        type={type}
+        autoComplete={autoComplete}
         value={value}
         onChange={onChange}
         placeholder={placeholder}
@@ -256,11 +287,19 @@ function TextInput({ placeholder, value, onChange, suffix }) {
   );
 }
 
-function Field({ label, placeholder, value, onChange, suffix, errorText }) {
+function Field({ label, placeholder, value, onChange, suffix, errorText, type, autoComplete, afterInput = null }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
       <div style={{ alignSelf: 'stretch', fontFamily: FONT, color: '#FFFFFF99', fontSize: 14, lineHeight: '18px' }}>{label}</div>
-      <TextInput placeholder={placeholder} value={value} onChange={onChange} suffix={suffix} />
+      <TextInput
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+        suffix={suffix}
+        type={type}
+        autoComplete={autoComplete}
+      />
+      {afterInput}
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0, paddingLeft: 13, paddingRight: 13, alignSelf: 'stretch', borderRadius: 8, opacity: 0 }}>
         <div style={{ width: 'fit-content', fontFamily: FONT, color: '#F75F5F', fontSize: 14, lineHeight: '18px' }}>{errorText}</div>
       </div>
@@ -338,29 +377,152 @@ function Agreement({ checked, onToggle }) {
   );
 }
 
+function LoginMethodButton({ active, children, onClick }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        height: 30,
+        paddingLeft: 12,
+        paddingRight: 12,
+        borderRadius: 8,
+        border: `1px solid ${active ? '#FFFFFF29' : '#FFFFFF14'}`,
+        outline: '1px solid #00000080',
+        backgroundColor: active ? '#1D1E1E' : '#161616',
+        cursor: 'pointer',
+      }}
+    >
+      <div
+        style={{
+          fontFamily: active ? FONT_MEDIUM : FONT,
+          fontWeight: active ? 500 : 400,
+          color: active ? '#FFFFFF' : '#FFFFFF99',
+          fontSize: 12,
+          lineHeight: '16px',
+        }}
+      >
+        {children}
+      </div>
+    </button>
+  );
+}
+
+function LoginMethodTabs({ method, onChange }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <LoginMethodButton active={method === 'password'} onClick={() => onChange('password')}>密码登录</LoginMethodButton>
+      <LoginMethodButton active={method === 'code'} onClick={() => onChange('code')}>验证码登录</LoginMethodButton>
+    </div>
+  );
+}
+
 function PhoneLoginView({ onLogin, onChangeTab }) {
   const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  const [loginMethod, setLoginMethod] = useState('password');
   const [agreed, setAgreed] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [status, setStatus] = useState({ type: '', message: '' });
 
   const handleLogin = async () => {
-    await loginWithPhone(phone, code);
-    onLogin();
+    const normalizedPhone = phone.trim();
+    const normalizedPassword = password.trim();
+    const normalizedCode = code.trim();
+
+    if (!agreed) {
+      setStatus({ type: 'error', message: '请先阅读并同意用户协议与隐私政策' });
+      return;
+    }
+    if (!/^\d{11}$/.test(normalizedPhone)) {
+      setStatus({ type: 'error', message: '请输入正确的 11 位手机号' });
+      return;
+    }
+    if (loginMethod === 'password') {
+      if (normalizedPassword.length < 6) {
+        setStatus({ type: 'error', message: '请输入不少于 6 位的密码' });
+        return;
+      }
+    } else if (!normalizedCode) {
+      setStatus({ type: 'error', message: '请输入验证码' });
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      setStatus({ type: '', message: '' });
+      if (loginMethod === 'password') {
+        await loginWithPassword(normalizedPhone, normalizedPassword);
+      } else {
+        await loginWithPhone(normalizedPhone, normalizedCode);
+      }
+      await onLogin?.();
+    } catch (error) {
+      const fallbackMessage = loginMethod === 'password'
+        ? '密码登录失败，请检查手机号和密码；若尚未设置密码，请先使用验证码登录'
+        : '登录失败，请稍后重试';
+      setStatus({ type: 'error', message: error?.message || fallbackMessage });
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  const actionPanel = (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
+      <PrimaryButton onClick={handleLogin}>{submitting ? '登录中...' : '登录'}</PrimaryButton>
+      <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
+    </div>
+  );
 
   return (
     <>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 24, width: '100%', paddingLeft: 32, paddingRight: 32, flex: 1, backgroundColor: '#161616' }}>
         <Tabs tab="phone" onChange={onChangeTab} />
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
+          <LoginMethodTabs
+            method={loginMethod}
+            onChange={(nextMethod) => {
+              setLoginMethod(nextMethod);
+              setStatus({ type: '', message: '' });
+            }}
+          />
           <Field label="手机号" placeholder="请输入11位数字手机号" value={phone} onChange={(e) => setPhone(e.target.value)} errorText="手机号格式错误" />
-          <Field label="验证码" placeholder="请输入短信验证码" value={code} onChange={(e) => setCode(e.target.value)} suffix={<SendCodeButton phone={phone} />} errorText="验证码错误" />
+          {loginMethod === 'password' ? (
+            <Field
+              label="密码"
+              placeholder="请输入密码"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              errorText="密码格式错误"
+              type="password"
+              autoComplete="current-password"
+              afterInput={actionPanel}
+            />
+          ) : (
+            <Field
+              label="验证码"
+              placeholder="请输入短信验证码"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              suffix={<SendCodeButton phone={phone} onStatusChange={setStatus} />}
+              errorText="验证码错误"
+              autoComplete="one-time-code"
+              afterInput={actionPanel}
+            />
+          )}
+          <div style={{ minHeight: 18, paddingLeft: 13, paddingRight: 13, fontFamily: FONT, color: status.type === 'error' ? '#F75F5F' : '#FFFFFF99', fontSize: 12, lineHeight: '16px' }}>
+            {status.message}
+          </div>
         </div>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
-        <PrimaryButton onClick={handleLogin}>登录</PrimaryButton>
-        <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
-      </div>
+      {loginMethod === 'password' && !status.message ? (
+        <div style={{ paddingLeft: 13, paddingRight: 13, fontFamily: FONT, color: '#FFFFFF66', fontSize: 12, lineHeight: '16px' }}>
+          若该手机号尚未设置密码，请先切到验证码登录完成登录。
+        </div>
+      ) : null}
     </>
   );
 }
@@ -488,8 +650,8 @@ export default function LoginModal({ open, onClose, onSuccess }) {
     }, 0);
   };
 
-  const handleLoginSuccess = () => {
-    onSuccess?.();
+  const handleLoginSuccess = async () => {
+    await onSuccess?.();
     handleClose();
   };
 

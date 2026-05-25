@@ -14,124 +14,6 @@ const CREATIVE_SUB_TABS_IMAGE = ['图片'];
 const CREATIVE_SUB_TABS_VIDEO = ['视频'];
 const CREATIVE_SUB_TABS_AUDIO = ['配音'];
 
-// ── Mock 数据（接口接入前使用）────────────────────────────────────────────────
-const MOCK_PROJECTS = [
-  { id: 'p1', name: '星际迷途' },
-  { id: 'p2', name: '暗夜追踪' },
-  { id: 'p3', name: '光影之间' },
-  { id: 'p4', name: '未来边界' },
-];
-
-const MOCK_PROJECT_ASSETS_MAP = {
-  p1: {
-    chars: [
-      { id: 'c1', name: '老虎主角', bgColor: '#252525' },
-      { id: 'c2', name: '老虎姈姈', bgColor: '#1F2320' },
-      { id: 'c3', name: '老虎弟弟', bgColor: '#20201F' },
-      { id: 'c4', name: '老虎妹妹', bgColor: '#202024' },
-      { id: 'c5', name: '小老虎 A', bgColor: '#1F2020' },
-      { id: 'c6', name: '反派狼', bgColor: '#1D2020' },
-    ],
-    scenes: [
-      { id: 's1', name: '森林入口', bgColor: '#1A2018' },
-      { id: 's2', name: '老虎洞穴', bgColor: '#1E2020' },
-      { id: 's3', name: '山顶瞭望台', bgColor: '#1C1E1A' },
-    ],
-    props: [
-      { id: 'pr1', name: '猎人陷阱', bgColor: '#201E1A' },
-      { id: 'pr2', name: '老虎项圈', bgColor: '#1E1E22' },
-    ],
-    storyboard_img: [
-      { id: 'si1', name: '第1集_镜头01', bgColor: '#1E2022' },
-      { id: 'si2', name: '第1集_镜头02', bgColor: '#201E22' },
-      { id: 'si3', name: '第1集_镜头03', bgColor: '#1E2020' },
-    ],
-    storyboard_video: [
-      { id: 'sv1', name: '第1集_预览', bgColor: '#1A1E24' },
-      { id: 'sv2', name: '第2集_预览', bgColor: '#1E1A24' },
-    ],
-    audio: [
-      { id: 'au1', name: '背景音乐_森林.mp3', bgColor: '#1E2022', type: 'audio' },
-      { id: 'au2', name: '音效_风声.wav', bgColor: '#201E22', type: 'audio' },
-      { id: 'au3', name: '配乐_主题曲.mp3', bgColor: '#1E2020', type: 'audio' },
-    ],
-  },
-  p2: {
-    chars: [
-      { id: 'p2c1', name: '侦探主角', bgColor: '#1E2022' },
-      { id: 'p2c2', name: '神秘女人', bgColor: '#201E22' },
-    ],
-    scenes: [
-      { id: 'p2s1', name: '夜晚街道', bgColor: '#1A1A20' },
-      { id: 'p2s2', name: '废弃仓库', bgColor: '#1E1A1A' },
-    ],
-    props: [
-      { id: 'p2pr1', name: '线索笔记本', bgColor: '#201E1A' },
-    ],
-    storyboard_img: [
-      { id: 'p2si1', name: '第1集_镜头01', bgColor: '#1E2022' },
-    ],
-    storyboard_video: [],
-    audio: [
-      { id: 'p2au1', name: '悬疑背景音.mp3', bgColor: '#1A1A20', type: 'audio' },
-    ],
-  },
-  p3: {
-    chars: [
-      { id: 'p3c1', name: '摄影师', bgColor: '#1E2020' },
-    ],
-    scenes: [
-      { id: 'p3s1', name: '摄影棚', bgColor: '#201E20' },
-      { id: 'p3s2', name: '城市天台', bgColor: '#1E2022' },
-    ],
-    props: [],
-    storyboard_img: [
-      { id: 'p3si1', name: '第1集_镜头01', bgColor: '#1E2022' },
-      { id: 'p3si2', name: '第1集_镜头02', bgColor: '#201E22' },
-    ],
-    storyboard_video: [
-      { id: 'p3sv1', name: '第1集_预览', bgColor: '#1A1E24' },
-    ],
-    audio: [],
-  },
-  p4: {
-    chars: [],
-    scenes: [
-      { id: 'p4s1', name: '未来城市', bgColor: '#1A1E24' },
-    ],
-    props: [
-      { id: 'p4pr1', name: '飞行器', bgColor: '#1E1A24' },
-    ],
-    storyboard_img: [],
-    storyboard_video: [],
-    audio: [
-      { id: 'p4au1', name: '科幻音效.wav', bgColor: '#1E1A24', type: 'audio' },
-    ],
-  },
-};
-
-const MOCK_CREATIVE_ASSETS = {
-  images: [
-    { id: 'img1', name: '镜头_001.jpg', bgColor: '#1E2022', starred: true },
-    { id: 'img2', name: '场景草图.png', bgColor: '#201E22', starred: false },
-    { id: 'img3', name: '角色设定.jpg', bgColor: '#1E2020', starred: true },
-    { id: 'img4', name: '道具参考.png', bgColor: '#202024', starred: false },
-    { id: 'img5', name: '分镜_A01.jpg', bgColor: '#1F2020', starred: false },
-    { id: 'img6', name: '背景板.png', bgColor: '#1D2020', starred: false },
-  ],
-  videos: [
-    { id: 'vid1', name: '第1集_预览.mp4', bgColor: '#1A1E24', starred: true },
-    { id: 'vid2', name: '第2集_预览.mp4', bgColor: '#1E1A24', starred: false },
-    { id: 'vid3', name: '片头动画.mp4', bgColor: '#1A1A20', starred: false },
-  ],
-  dubbing: [
-    { id: 'dub1', name: '旁白_第1集.mp3', bgColor: '#1E2022', starred: true, type: 'audio' },
-    { id: 'dub2', name: '角色配音_主角.wav', bgColor: '#201E22', starred: false, type: 'audio' },
-    { id: 'dub3', name: '旁白_第2集.mp3', bgColor: '#1E2020', starred: false, type: 'audio' },
-    { id: 'dub4', name: '角色配音_反派.wav', bgColor: '#1A1A20', starred: true, type: 'audio' },
-  ],
-};
-
 // 子 Tab → projectAssetsMap 的 key
 const SUB_TAB_KEY_MAP = {
   '角色': 'chars',
@@ -164,6 +46,8 @@ function Checkbox({ checked, hovered }) {
 }
 
 function AssetCard({ asset, isSelected, isHovered, onMouseEnter, onMouseLeave, onClick }) {
+  const previewUrl = asset.thumbnailUrl || asset.url;
+
   return (
     <div
       onClick={onClick}
@@ -183,14 +67,16 @@ function AssetCard({ asset, isSelected, isHovered, onMouseEnter, onMouseLeave, o
         background: asset.url ? 'transparent' : (asset.bgColor || '#252525'),
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}>
-        {asset.url ? (
-          <img src={asset.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: isHovered && !isSelected ? 0.85 : 1, transition: 'opacity 100ms' }} />
-        ) : asset.type === 'audio' ? (
+        {asset.type === 'audio' ? (
           <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
             <path d="M12 26V8l16-3v18" stroke="#FFFFFF26" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
             <circle cx="8" cy="26" r="4" stroke="#FFFFFF26" strokeWidth="1.5"/>
             <circle cx="24" cy="23" r="4" stroke="#FFFFFF26" strokeWidth="1.5"/>
           </svg>
+        ) : asset.type === 'video' && previewUrl ? (
+          <img src={previewUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: isHovered && !isSelected ? 0.85 : 1, transition: 'opacity 100ms' }} />
+        ) : previewUrl ? (
+          <img src={previewUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: isHovered && !isSelected ? 0.85 : 1, transition: 'opacity 100ms' }} />
         ) : (
           <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
             <rect x="3" y="6" width="26" height="20" rx="3" stroke="#FFFFFF26" strokeWidth="1.5" />
@@ -216,7 +102,7 @@ function AssetCard({ asset, isSelected, isHovered, onMouseEnter, onMouseLeave, o
         <span style={{
           fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%',
-        }}>{asset.name || '未命名'}</span>
+        }}>{asset.name || ''}</span>
       </div>
     </div>
   );
@@ -243,12 +129,9 @@ export default function AssetPickerModal({
   onConfirm,
   // accept: 'image' | 'video' | 'all'  控制可选资产类型
   accept = 'all',
-  // projects: [{ id, name }]  项目列表；未传时使用 mock 数据
-  projects = MOCK_PROJECTS,
-  // projectAssetsMap: { [projectId]: { chars, scenes, props, storyboard_img, storyboard_video } }；未传时使用 mock 数据
-  projectAssetsMap = MOCK_PROJECT_ASSETS_MAP,
-  // creativeAssets: { images: [], videos: [] }  创作资产；未传时使用 mock 数据
-  creativeAssets = MOCK_CREATIVE_ASSETS,
+  projects = [],
+  projectAssetsMap = {},
+  creativeAssets = {},
 }) {
   const projectSubTabsAvail = accept === 'video' ? PROJECT_SUB_TABS_VIDEO : accept === 'image' ? PROJECT_SUB_TABS_IMAGE : accept === 'audio' ? PROJECT_SUB_TABS_AUDIO : PROJECT_SUB_TABS_ALL;
   const creativeSubTabsAvail = accept === 'video' ? CREATIVE_SUB_TABS_VIDEO : accept === 'image' ? CREATIVE_SUB_TABS_IMAGE : accept === 'audio' ? CREATIVE_SUB_TABS_AUDIO : CREATIVE_SUB_TABS_ALL;

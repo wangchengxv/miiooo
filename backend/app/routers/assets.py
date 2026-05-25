@@ -1,0 +1,403 @@
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import and_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.models.asset import Asset
+from app.models.project import Project
+from app.models.subject import Subject
+from app.models.user import User
+from app.dependencies import get_current_user
+from app.schemas.asset import AssetCreate, AssetUpdate, AssetResponse
+from app.services.media_references import delete_managed_upload_if_unreferenced
+from app.services.media_storage import (
+    build_managed_storage_metadata,
+    get_media_fallback_extension,
+    is_external_media_url,
+    is_managed_upload_url,
+    persist_if_external,
+    persist_many_if_external,
+)
+from app.utils.url_security import validate_outbound_url
+
+router = APIRouter()
+ASSET_IMPORT_SUBDIRS = {
+    "image": "assets/imported/images",
+    "video": "assets/imported/videos",
+    "audio": "assets/imported/audios",
+    "document": "assets/imported/documents",
+}
+
+
+def _is_creation_scope_asset() -> object:
+    return or_(
+        Asset.metadata_json["source"].as_string().like("creation_%"),
+        and_(
+            Asset.metadata_json["source"].as_string() == "upload",
+            Asset.metadata_json["uploaded_via"].as_string() == "creation",
+        ),
+    )
+
+
+def _to_response(a: Asset) -> AssetResponse:
+    return AssetResponse(
+        id=str(a.id),
+        user_id=str(a.user_id),
+        project_id=str(a.project_id) if a.project_id else None,
+        subject_id=str(a.subject_id) if a.subject_id else None,
+        name=a.name,
+        asset_type=a.asset_type,
+        category=a.category,
+        file_url=a.file_url,
+        thumbnail_url=a.thumbnail_url,
+        prompt=a.prompt,
+        model=a.model,
+        size=a.size,
+        is_primary=a.is_primary,
+        is_starred=a.is_starred,
+        metadata_json=a.metadata_json,
+        description=a.description,
+        reference_image_urls=a.reference_image_urls,
+        created_at=a.created_at.isoformat(),
+    )
+
+
+def _sanitize_asset_url(url: str | None, *, field_name: str) -> str | None:
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if is_managed_upload_url(cleaned):
+        return cleaned
+    return validate_outbound_url(cleaned, label=field_name)
+
+
+def _resolve_asset_import_subdir(asset_type: str, *, variant: str = "file") -> str:
+    base_dir = ASSET_IMPORT_SUBDIRS.get(asset_type, "assets/imported/others")
+    if variant == "thumbnail":
+        return f"{base_dir}/thumbnails"
+    if variant == "reference":
+        return "assets/imported/references"
+    return base_dir
+
+
+async def _persist_asset_media_url(
+    url: str | None,
+    *,
+    asset_type: str,
+    field_name: str,
+    variant: str = "file",
+) -> tuple[str | None, str | None]:
+    cleaned = _sanitize_asset_url(url, field_name=field_name)
+    if not cleaned:
+        return None, None
+
+    fallback_type = "image" if variant in {"thumbnail", "reference"} else asset_type
+    persisted = await persist_if_external(
+        cleaned,
+        _resolve_asset_import_subdir(asset_type, variant=variant),
+        fallback_extension=get_media_fallback_extension(fallback_type),
+        url_label=field_name,
+    )
+    origin_url = cleaned if is_external_media_url(cleaned) else None
+    return persisted, origin_url
+
+
+async def _persist_asset_reference_urls(asset_type: str, urls: list[str] | None) -> tuple[list[str] | None, list[str] | None]:
+    sanitized_urls = [
+        sanitized
+        for sanitized in (
+            _sanitize_asset_url(url, field_name="参考图片地址")
+            for url in (urls or [])
+        )
+        if sanitized
+    ]
+    if not sanitized_urls:
+        return None, None
+
+    persisted_urls = await persist_many_if_external(
+        sanitized_urls,
+        _resolve_asset_import_subdir(asset_type, variant="reference"),
+        fallback_extension=get_media_fallback_extension("image"),
+        url_label="参考图片地址",
+    )
+    origin_urls = [url for url in sanitized_urls if is_external_media_url(url)]
+    return persisted_urls, origin_urls or None
+
+
+def _merge_asset_metadata(existing: dict | None, updates: dict | None = None) -> dict | None:
+    metadata = dict(existing or {})
+    if updates:
+        metadata.update(updates)
+    return metadata or None
+
+
+async def _validate_project_binding(project_id: str | None, user: User, db: AsyncSession) -> UUID | None:
+    if not project_id:
+        return None
+    pid = UUID(project_id)
+    result = await db.execute(select(Project).where(Project.id == pid, Project.user_id == user.id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return project.id
+
+
+async def _validate_subject_binding(subject_id: str | None, project_id: UUID | None, user: User, db: AsyncSession) -> UUID | None:
+    if not subject_id:
+        return None
+    sid = UUID(subject_id)
+    query = (
+        select(Subject)
+        .join(Project, Subject.project_id == Project.id)
+        .where(Subject.id == sid, Project.user_id == user.id)
+    )
+    if project_id is not None:
+        query = query.where(Subject.project_id == project_id)
+    result = await db.execute(query)
+    subject = result.scalar_one_or_none()
+    if not subject:
+        raise HTTPException(status_code=404, detail="主体不存在")
+    return subject.id
+
+
+@router.get("", response_model=list[AssetResponse])
+async def list_assets(
+    project_id: str | None = Query(None),
+    scope: Literal["project", "creation"] | None = Query(None),
+    asset_type: str | None = Query(None),
+    category: str | None = Query(None),
+    is_starred: bool | None = Query(None),
+    is_primary: bool | None = Query(None),
+    search: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(Asset).where(Asset.user_id == user.id)
+
+    if project_id:
+        query = query.where(Asset.project_id == UUID(project_id))
+    if scope == "project":
+        query = query.where(Asset.project_id.is_not(None))
+    elif scope == "creation":
+        query = query.where(_is_creation_scope_asset())
+    if asset_type:
+        query = query.where(Asset.asset_type == asset_type)
+    if category:
+        query = query.where(Asset.category == category)
+    if is_starred is not None:
+        query = query.where(Asset.is_starred == is_starred)
+    if is_primary is not None:
+        query = query.where(Asset.is_primary == is_primary)
+    if search:
+        query = query.where(
+            or_(Asset.name.ilike(f"%{search}%"), Asset.prompt.ilike(f"%{search}%"))
+        )
+
+    query = query.order_by(Asset.created_at.desc())
+    result = await db.execute(query)
+    return [_to_response(a) for a in result.scalars().all()]
+
+
+@router.get("/{asset_id}", response_model=AssetResponse)
+async def get_asset(
+    asset_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+    return _to_response(asset)
+
+
+@router.post("", response_model=AssetResponse, status_code=201)
+async def create_asset(
+    req: AssetCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    bound_project_id = await _validate_project_binding(req.project_id, user, db)
+    bound_subject_id = await _validate_subject_binding(req.subject_id, bound_project_id, user, db)
+    file_url, origin_file_url = await _persist_asset_media_url(
+        req.file_url,
+        asset_type=req.asset_type,
+        field_name="资产文件地址",
+    )
+    thumbnail_url, origin_thumbnail_url = await _persist_asset_media_url(
+        req.thumbnail_url,
+        asset_type=req.asset_type,
+        field_name="资产缩略图地址",
+        variant="thumbnail",
+    )
+    reference_image_urls, origin_reference_urls = await _persist_asset_reference_urls(
+        req.asset_type,
+        req.reference_image_urls,
+    )
+
+    metadata_updates: dict = {}
+    if is_managed_upload_url(file_url):
+        metadata_updates["storage_mode"] = "managed_upload"
+        metadata_updates["import_source"] = "manual_asset_import"
+    if origin_file_url:
+        metadata_updates.update(
+            build_managed_storage_metadata(
+                origin_url=origin_file_url,
+                import_source="manual_asset_import",
+            )
+        )
+    if origin_thumbnail_url:
+        metadata_updates["origin_thumbnail_url"] = origin_thumbnail_url
+    if origin_reference_urls:
+        metadata_updates["origin_reference_urls"] = origin_reference_urls
+
+    asset = Asset(
+        user_id=user.id,
+        project_id=bound_project_id,
+        subject_id=bound_subject_id,
+        name=req.name,
+        asset_type=req.asset_type,
+        category=req.category,
+        file_url=file_url or "",
+        thumbnail_url=thumbnail_url,
+        prompt=req.prompt,
+        model=req.model,
+        size=req.size,
+        is_primary=req.is_primary,
+        is_starred=req.is_starred,
+        metadata_json=_merge_asset_metadata(req.metadata_json, metadata_updates),
+        description=req.description,
+        reference_image_urls=reference_image_urls,
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+    return _to_response(asset)
+
+
+@router.patch("/{asset_id}", response_model=AssetResponse)
+async def update_asset(
+    asset_id: str,
+    req: AssetUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+
+    if req.name is not None:
+        asset.name = req.name
+    if req.is_primary is not None:
+        asset.is_primary = req.is_primary
+    if req.is_starred is not None:
+        asset.is_starred = req.is_starred
+    if req.category is not None:
+        asset.category = req.category
+    if req.subject_id is not None:
+        asset.subject_id = await _validate_subject_binding(
+            req.subject_id,
+            asset.project_id,
+            user,
+            db,
+        )
+    metadata = dict(asset.metadata_json or {})
+    if req.metadata_json is not None:
+        metadata.update(req.metadata_json)
+    if req.description is not None:
+        asset.description = req.description
+    if req.reference_image_urls is not None:
+        reference_image_urls, origin_reference_urls = await _persist_asset_reference_urls(
+            asset.asset_type,
+            req.reference_image_urls,
+        )
+        asset.reference_image_urls = reference_image_urls
+        if reference_image_urls and any(is_managed_upload_url(url) for url in reference_image_urls):
+            metadata["storage_mode"] = "managed_upload"
+        if origin_reference_urls:
+            metadata["import_source"] = "manual_asset_import"
+            metadata["origin_reference_urls"] = origin_reference_urls
+
+    asset.metadata_json = metadata or None
+
+    await db.commit()
+    await db.refresh(asset)
+    return _to_response(asset)
+
+
+@router.delete("/{asset_id}")
+async def delete_asset(
+    asset_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+
+    urls_to_cleanup = {
+        url
+        for url in [asset.file_url, asset.thumbnail_url, *(asset.reference_image_urls or [])]
+        if is_managed_upload_url(url)
+    }
+
+    await db.delete(asset)
+    await db.flush()
+    for url in urls_to_cleanup:
+        await delete_managed_upload_if_unreferenced(
+            db,
+            url,
+            excluding_asset_id=asset.id,
+        )
+    await db.commit()
+    return {"message": "已删除"}
+
+
+class BatchDeleteRequest(BaseModel):
+    asset_ids: list[str]
+
+
+@router.post("/batch-delete")
+async def batch_delete_assets(
+    req: BatchDeleteRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    deleted = 0
+    for aid in req.asset_ids:
+        result = await db.execute(
+            select(Asset).where(Asset.id == UUID(aid), Asset.user_id == user.id)
+        )
+        asset = result.scalar_one_or_none()
+        if asset:
+            urls_to_cleanup = {
+                url
+                for url in [asset.file_url, asset.thumbnail_url, *(asset.reference_image_urls or [])]
+                if is_managed_upload_url(url)
+            }
+            await db.delete(asset)
+            await db.flush()
+            for url in urls_to_cleanup:
+                await delete_managed_upload_if_unreferenced(
+                    db,
+                    url,
+                    excluding_asset_id=asset.id,
+                )
+            deleted += 1
+
+    await db.commit()
+    return {"message": f"已删除 {deleted} 个资产"}

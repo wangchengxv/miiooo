@@ -1,6 +1,12 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Toggle from './Toggle';
-import { apiTestConnection, apiSaveApiConfig, apiGetApiConfig } from '../api/config';
+import {
+  apiCreateCustomProvider,
+  apiDeleteCustomProvider,
+  apiGetApiConfig,
+  apiSaveApiConfig,
+  apiTestConnection,
+} from '../api/config';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -12,7 +18,8 @@ const PRIMARY_BUTTON_GRADIENT =
   'linear-gradient(in oklab 148.76deg, oklab(94.7% -0.078 -0.022 / 30%) 3.64%, oklab(75.5% -0.102 -0.072 / 0%) 42.81%), linear-gradient(in oklab 180deg, #FFFFFF14, #FFFFFF14)';
 const RECOMMENDATION_GRADIENT =
   'linear-gradient(in oklab 180deg, oklab(75.5% -0.102 -0.072 / 10%) 0%, oklab(23.4% -0.001 -.0004) 100%)';
-const MODEL_DESCRIPTION = 'GPT-5.2 是 GPT-5 系列最新一代旗舰级智能模型，在架构设计、推理能力和应用性能上实现重大突破。相比 GPT-5.1…';
+const ONELINK_GUIDE_URL = 'https://gcn0je6sgrhe.feishu.cn/docx/S5jJdyONIoKbRsxGWEhczH8mnAe';
+const ONELINK_OFFICIAL_URL = 'http://www.onelinkai.cloud';
 const DEFAULT_PROVIDER_NAME = 'API服务商';
 const MODEL_TABS = ['对话模型', '图片模型', '视频模型', '配音模型'];
 const TAB_SLIDE_DURATION = 220;
@@ -52,14 +59,20 @@ function createEmptyModelsByTab() {
   return Object.fromEntries(MODEL_TABS.map((tab) => [tab, []]));
 }
 
+function countModels(modelsByTab) {
+  return Object.values(modelsByTab ?? {}).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+}
+
 function createDefaultState() {
   return {
     mainConfigured: false,
     childView: null,
+    onelinkProviderId: null,
     onelinkEnabled: false,
     activeModelTab: '对话模型',
     activeCustomProviderId: null,
     onelinkApiKey: '',
+    onelinkCreatedDate: '',
     customProviders: [],
     customProviderDraft: createCustomProviderDraft(),
     onelinkModelsByTab: {
@@ -476,6 +489,7 @@ function RecommendationBanner() {
         <button
           type="button"
           className="flex h-[32px] items-center gap-[4px] rounded-lg border border-solid border-[#FFFFFF0D] bg-[#161616] px-[16px] [box-shadow:#00000066_3px_3px_8px] [outline:1px_solid_#00000080] transition-colors hover:bg-[#1D1E1E] active:bg-[#161616]"
+          onClick={() => window.open(ONELINK_GUIDE_URL, '_blank', 'noopener,noreferrer')}
         >
           <div className="inline-block w-max shrink-0 text-sm/4.5 text-[#FFFFFF99]" style={{ fontFamily: FONT }}>教程</div>
         </button>
@@ -483,6 +497,7 @@ function RecommendationBanner() {
           type="button"
           className="flex h-[32px] items-center gap-[4px] rounded-lg border border-solid border-[#FFFFFF33] bg-[#2DC3E1] bg-origin-border px-[16px] [outline:1px_solid_#00000080] transition-colors hover:bg-[#53D3ED] active:bg-[#139EBA]"
           style={{ backgroundImage: ACCENT_BUTTON_GRADIENT }}
+          onClick={() => window.open(ONELINK_OFFICIAL_URL, '_blank', 'noopener,noreferrer')}
         >
           <div className="inline-block w-max text-center text-sm/4.5 font-medium text-[#090909]" style={{ fontFamily: FONT_MEDIUM }}>获取</div>
         </button>
@@ -542,13 +557,13 @@ function ConfiguredProviderCard({ title, modelCount, date, enabled, onEdit, onTe
   );
 }
 
-function CustomProviderCard({ configured, enabled, modelCount, providerName, onConfigure, onEdit, onToggle, onDelete, onTest }) {
+function CustomProviderCard({ configured, enabled, modelCount, providerName, onConfigure, onEdit, onToggle, onDelete, onTest, date = '--' }) {
   if (configured) {
     return (
       <ConfiguredProviderCard
         title={providerName}
         modelCount={modelCount}
-        date="2026-01-01"
+        date={date}
         enabled={enabled}
         onEdit={onEdit}
         onTest={onTest}
@@ -585,6 +600,8 @@ function CustomProviderCard({ configured, enabled, modelCount, providerName, onC
 function MainModal({
   configured,
   onelinkEnabled,
+  onelinkModelsByTab,
+  onelinkCreatedDate,
   onClose,
   onOpenOneLink,
   onOpenCustomProvider,
@@ -597,7 +614,10 @@ function MainModal({
   onToggleCustomProvider,
   onDeleteCustomProvider,
   onTestOneLink,
+  onTestCustomProvider,
 }) {
+  const onelinkModelCount = countModels(onelinkModelsByTab);
+
   return (
     <div className="[font-synthesis:none] flex h-[600px] w-[800px] max-w-[calc(100vw-48px)] flex-col overflow-hidden text-xs/4 antialiased">
       <div className="flex items-center justify-between gap-[16px] rounded-t-2xl bg-surface-modal px-[24px] py-[16px]">
@@ -621,11 +641,11 @@ function MainModal({
               {configured ? (
                 <ConfiguredProviderCard
                   title="OneLinkAI"
-                  modelCount={23}
-                  date="2026-01-01"
+                  modelCount={onelinkModelCount}
+                  date={onelinkCreatedDate || '--'}
                   enabled={onelinkEnabled}
                   onEdit={onEditOneLink}
-                  onTest={onTestOneLink}
+                  onTest={() => onTestOneLink('onelink')}
                   onToggle={onToggleOneLink}
                 />
               ) : (
@@ -638,13 +658,14 @@ function MainModal({
                 <CustomProviderCard
                   configured={provider.configured}
                   enabled={provider.enabled}
-                  modelCount={Object.values(provider.modelsByTab ?? {}).reduce((sum, arr) => sum + arr.length, 0)}
+                  modelCount={countModels(provider.modelsByTab)}
                   providerName={provider.name || DEFAULT_PROVIDER_NAME}
                   onConfigure={onOpenCustomProvider}
                   onEdit={() => onEditCustomProvider(provider.id)}
                   onToggle={() => onToggleCustomProvider(provider.id)}
                   onDelete={() => onDeleteCustomProvider(provider.id)}
-                  onTest={onTestOneLink}
+                  onTest={() => onTestCustomProvider(provider.id)}
+                  date={provider.createdDate || '--'}
                 />
               </div>
             ))}
@@ -670,19 +691,12 @@ function MainModal({
           <div className="self-stretch text-sm/4.5 font-medium text-text-primary" style={{ fontFamily: FONT_MEDIUM }}>
             配置说明
           </div>
-        <div className="whitespace-pre-wrap text-[14px] leading-[150%] text-text-secondary" style={{ fontFamily: FONT }}>
-            我们已经为您配置好OneLink AI平台内的23个主流模型，前往官网
-            <span
-              className="cursor-pointer text-text-accent underline-offset-2 transition-all hover:underline hover:brightness-125 active:opacity-70"
-            >获取API</span>
-            后即可开始使用
+          <div className="whitespace-pre-wrap text-[14px] leading-[150%] text-text-secondary" style={{ fontFamily: FONT }}>
+            OneLinkAI 会根据后端预置模型自动同步当前账号可用模型，现已接入 {onelinkModelCount} 个模型。
             <br />
-            您也可以使用其他API服务，添加自定义模型，
-            <span
-              className="cursor-pointer text-text-accent underline-offset-2 transition-all hover:underline hover:brightness-125 active:opacity-70"
-            >查看教程</span>
+            您也可以添加自定义 API 服务商，并为不同服务商维护独立模型列表。
             <br />
-            为保证安全，您的API配置仅保存在本地浏览器，不会上传到云端
+            当前弹窗展示的服务商状态、模型开关和测试结果均来自真实后端配置，不再使用本地模拟数据。
           </div>
         </div>
       </div>
@@ -982,10 +996,39 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3000);
   }, []);
 
-  const testConnection = useCallback(async () => {
-    await apiTestConnection();
-    showToast('success', '连接成功！');
-  }, [showToast]);
+  const applyRemoteConfig = useCallback((config, extra = {}) => {
+    if (!config) return;
+    setState((current) => ({
+      ...current,
+      mainConfigured: config.mainConfigured ?? current.mainConfigured,
+      onelinkProviderId: config.onelinkProviderId ?? current.onelinkProviderId,
+      onelinkEnabled: config.onelinkEnabled ?? current.onelinkEnabled,
+      onelinkApiKey: config.onelinkApiKey ?? current.onelinkApiKey,
+      onelinkCreatedDate: config.onelinkCreatedDate ?? current.onelinkCreatedDate,
+      onelinkModelsByTab: config.onelinkModelsByTab ?? current.onelinkModelsByTab,
+      customProviders: config.customProviders ?? current.customProviders,
+      ...extra,
+    }));
+  }, []);
+
+  const testConnection = useCallback(async (target = 'onelink') => {
+    try {
+      const savedConfig = await apiSaveApiConfig(state);
+      applyRemoteConfig(savedConfig);
+
+      const providerId = target === 'onelink'
+        ? savedConfig.onelinkProviderId
+        : target;
+      const result = await apiTestConnection({
+        providerId,
+        apiKey: target === 'onelink' ? state.onelinkApiKey : '',
+      });
+
+      showToast(result?.success ? 'success' : 'error', result?.message || (result?.success ? '连接成功！' : '连接失败'));
+    } catch (error) {
+      showToast('error', error?.message || '测试连接失败');
+    }
+  }, [applyRemoteConfig, showToast, state]);
 
   const requestDelete = useCallback((type, id) => {
     setConfirmDelete({ type, id });
@@ -995,10 +1038,15 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
     setState(createDefaultState);
   }
 
-  function closeMain() {
-    apiSaveApiConfig(state);
-    resetState();
-    onClose?.();
+  async function closeMain() {
+    try {
+      await apiSaveApiConfig(state);
+      onConfigured?.();
+      resetState();
+      onClose?.();
+    } catch (error) {
+      showToast('error', error?.message || '保存 API 配置失败');
+    }
   }
 
   function closeChild() {
@@ -1022,16 +1070,13 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
   useEffect(() => {
     if (!open) return undefined;
 
-    apiGetApiConfig().then((config) => {
-      setState((current) => ({
-        ...current,
-        mainConfigured: config.mainConfigured ?? current.mainConfigured,
-        onelinkEnabled: config.onelinkEnabled ?? current.onelinkEnabled,
-        onelinkApiKey: config.onelinkApiKey ?? current.onelinkApiKey,
-        onelinkModelsByTab: config.onelinkModelsByTab ?? current.onelinkModelsByTab,
-        customProviders: config.customProviders ?? current.customProviders,
-      }));
-    });
+    apiGetApiConfig()
+      .then((config) => {
+        applyRemoteConfig(config);
+      })
+      .catch((error) => {
+        showToast('error', error?.message || '加载 API 配置失败');
+      });
 
     const handleKeyDown = (event) => {
       if (event.key !== 'Escape') return;
@@ -1045,7 +1090,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose, state.childView]);
+  }, [applyRemoteConfig, open, onClose, showToast, state.childView]);
 
   const activeCustomProvider = useMemo(
     () => state.customProviders.find((provider) => provider.id === state.activeCustomProviderId) ?? null,
@@ -1083,46 +1128,70 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       activeModelTab: '对话模型',
     }));
 
-  const saveOneLinkConfig = () => {
-    setState((current) => ({ ...current, mainConfigured: true, onelinkEnabled: true, childView: null }));
-    onConfigured?.();
+  const saveOneLinkConfig = async () => {
+    try {
+      const savedConfig = await apiSaveApiConfig({
+        ...state,
+        mainConfigured: true,
+        onelinkEnabled: true,
+      });
+      applyRemoteConfig(savedConfig, {
+        childView: null,
+        onelinkModelDraft: createEmptyModelDraft(),
+      });
+      onConfigured?.();
+      showToast('success', 'OneLinkAI 配置已保存');
+    } catch (error) {
+      showToast('error', error?.message || '保存 OneLinkAI 配置失败');
+    }
   };
 
-  const saveCustomProviderModelConfig = () => {
-    setState((current) => ({
-      ...current,
-      childView: null,
-      customProviderModelDraft: createEmptyModelDraft(),
-      customProviders: current.customProviders.map((provider) =>
-        provider.id === current.activeCustomProviderId ? { ...provider, configured: true, enabled: true } : provider,
-      ),
-    }));
-    onConfigured?.();
+  const saveCustomProviderModelConfig = async () => {
+    try {
+      const savedConfig = await apiSaveApiConfig(state);
+      applyRemoteConfig(savedConfig, {
+        childView: null,
+        customProviderModelDraft: createEmptyModelDraft(),
+      });
+      onConfigured?.();
+      showToast('success', '自定义服务商配置已保存');
+    } catch (error) {
+      showToast('error', error?.message || '保存自定义服务商失败');
+    }
   };
 
-  const addCustomProvider = () =>
-    setState((current) => {
-      if (current.customProviders.length >= MAX_CUSTOM_PROVIDERS) return current;
-      const providerId = `custom-provider-${Date.now()}`;
-      const draft = current.customProviderDraft;
-      return {
+  const addCustomProvider = async () => {
+    if (state.customProviders.length >= MAX_CUSTOM_PROVIDERS) return;
+
+    try {
+      const provider = await apiCreateCustomProvider(state.customProviderDraft);
+      setState((current) => ({
         ...current,
-        activeCustomProviderId: providerId,
+        activeCustomProviderId: provider.id,
         childView: 'custom-provider-model-config',
         customProviderDraft: createCustomProviderDraft(),
         customProviderModelDraft: createEmptyModelDraft(),
-        customProviders: [
-          ...current.customProviders,
-          { id: providerId, configured: false, enabled: false, name: draft.name, vendor: draft.vendor, baseUrl: draft.baseUrl, apiKey: draft.apiKey, modelsByTab: createEmptyModelsByTab() },
-        ],
-      };
-    });
+        customProviders: [...current.customProviders, provider],
+      }));
+      showToast('success', '服务商已创建，请继续配置模型');
+    } catch (error) {
+      showToast('error', error?.message || '创建自定义服务商失败');
+    }
+  };
 
   const addOnelinkModel = () =>
     setState((current) => {
       const draft = current.onelinkModelDraft;
       const tab = current.activeModelTab;
-      const newModel = { id: `onelinkModels-${Date.now()}`, name: draft.name || 'GPT5.1', description: draft.note || MODEL_DESCRIPTION, enabled: true, isNew: true };
+      const newModel = {
+        id: `onelinkModels-${Date.now()}`,
+        name: draft.name.trim(),
+        modelId: draft.identifier.trim(),
+        identifier: draft.identifier.trim(),
+        description: draft.note.trim(),
+        enabled: true,
+        isNew: true,
+      };
       const sorted = sortModels([...(current.onelinkModelsByTab[tab] ?? []), newModel]);
       return {
         ...current,
@@ -1136,7 +1205,15 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
     setState((current) => {
       const draft = current.customProviderModelDraft;
       const tab = current.activeModelTab;
-      const newModel = { id: `customProviderModels-${Date.now()}`, name: draft.name || 'GPT5.1', description: draft.note || MODEL_DESCRIPTION, enabled: true, isNew: true };
+      const newModel = {
+        id: `customProviderModels-${Date.now()}`,
+        name: draft.name.trim(),
+        modelId: draft.identifier.trim(),
+        identifier: draft.identifier.trim(),
+        description: draft.note.trim(),
+        enabled: true,
+        isNew: true,
+      };
       return {
         ...current,
         customProviderModelDraft: createEmptyModelDraft(),
@@ -1236,13 +1313,22 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       ),
     }));
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
     const { type, id } = confirmDelete;
-    if (type === 'onelinkModel') deleteOnelinkModel(id);
-    else if (type === 'customProviderModel') deleteCustomProviderModel(id);
-    else if (type === 'customProvider') deleteCustomProvider(id);
-    setConfirmDelete(null);
+    try {
+      if (type === 'onelinkModel') {
+        deleteOnelinkModel(id);
+      } else if (type === 'customProviderModel') {
+        deleteCustomProviderModel(id);
+      } else if (type === 'customProvider') {
+        await apiDeleteCustomProvider(id);
+        deleteCustomProvider(id);
+      }
+      setConfirmDelete(null);
+    } catch (error) {
+      showToast('error', error?.message || '删除失败');
+    }
   };
 
   const renderChildModal = () => {
@@ -1262,7 +1348,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onSave={saveOneLinkConfig}
             onToggleModel={toggleOnelinkModel}
             onDeleteModel={(id) => requestDelete('onelinkModel', id)}
-            onTest={testConnection}
+            onTest={() => testConnection('onelink')}
           />
         );
       case 'edit-onelink-model':
@@ -1292,7 +1378,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onSave={saveCustomProviderModelConfig}
             onToggleModel={toggleCustomProviderModel}
             onDeleteModel={(id) => requestDelete('customProviderModel', id)}
-            onTest={testConnection}
+            onTest={() => testConnection(activeCustomProvider?.id)}
           />
         );
       case 'edit-custom-model':
@@ -1322,8 +1408,10 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       <div className="fixed inset-0 z-[60] flex items-center justify-center bg-surface-overlay p-[24px] backdrop-blur-[20px]" onClick={closeMain}>
         <div className="relative overflow-hidden rounded-2xl" onClick={(event) => event.stopPropagation()}>
           <MainModal
-            configured={state.mainConfigured}
+            configured={Boolean(state.onelinkProviderId)}
             onelinkEnabled={state.onelinkEnabled}
+            onelinkModelsByTab={state.onelinkModelsByTab}
+            onelinkCreatedDate={state.onelinkCreatedDate}
             onClose={closeMain}
             onOpenOneLink={openOneLinkConfig}
             onOpenCustomProvider={openCustomProviderForm}
@@ -1331,7 +1419,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onEditOneLink={openOneLinkConfig}
             onToggleOneLink={() =>
               setState((current) => {
-                if (!current.mainConfigured) return { ...current, childView: 'onelink-config' };
+                if (!current.onelinkProviderId) return { ...current, childView: 'onelink-config' };
                 return { ...current, onelinkEnabled: !current.onelinkEnabled };
               })
             }
@@ -1341,6 +1429,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onToggleCustomProvider={toggleCustomProvider}
             onDeleteCustomProvider={(id) => requestDelete('customProvider', id)}
             onTestOneLink={testConnection}
+            onTestCustomProvider={testConnection}
           />
 
           {state.childView ? (

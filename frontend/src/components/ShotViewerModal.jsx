@@ -124,10 +124,16 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
     if (videoRef.current) videoRef.current.volume = ratio;
   };
 
-  const handleFinalize = (val) => {
+  const handleFinalize = async (val) => {
     setFinalized(val);
-    apiUpdateShotFinalized(shot?.id, val);
-    onFinalizeChange?.(shot?.id, val);
+
+    try {
+      const updatedShot = await apiUpdateShotFinalized(shot?.projectId, shot?.id, val, shot?.genParams);
+      onFinalizeChange?.(shot?.id, val, updatedShot);
+    } catch (_error) {
+      setFinalized((prev) => (prev === val ? !val : prev));
+      onFinalizeChange?.(shot?.id, !val, null);
+    }
   };
 
   const handleDownload = async () => {

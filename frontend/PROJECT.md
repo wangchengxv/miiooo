@@ -243,10 +243,10 @@ miioo/
   - `Avatar` 组件支持 `src` prop：有 URL 时渲染 `<img>`，无 URL 时渲染默认 SVG
   - `ProfileModal` 内部维护 `avatarUrl` state（初始 null），AccountMenu 头像同步待真实接口就绪后处理
 - [x] 通用组件 — ApiConfigModal 模型列表接入 API 规范（2026-05-20）：
-  - `createDefaultState()` 中 `onelinkModelsByTab` 硬编码模型列表已清空，移入 `src/api/config.js` 的 mock 数据
-  - `src/api/config.js` 新增 `apiGetApiConfig()`（mock 返回完整配置含预置模型列表，TODO: GET /api-config）
-  - `ApiConfigModal` 打开时调用 `apiGetApiConfig()` 初始化 state（mainConfigured / onelinkEnabled / onelinkApiKey / onelinkModelsByTab / customProviders）
-  - 真实接口就绪后只需修改 `config.js` 的 `apiGetApiConfig` 函数，页面代码不动
+  - `createDefaultState()` 中 `onelinkModelsByTab` 不再依赖本地假数据，初始化完全由 `src/api/config.js` 的真实聚合返回驱动
+  - `src/api/config.js` 已改为真实编排 `GET/POST/PATCH/DELETE /api/providers`、`GET/POST/PATCH/DELETE /api/models`、`POST /api/providers/oneclick-setup`
+  - `ApiConfigModal` 打开时调用 `apiGetApiConfig()` 初始化 state，并在保存/测试时通过 `apiSaveApiConfig()` / `apiTestConnection()` 与后端同步
+  - 已移除写死模型数、写死日期和连接测试 mock，页面不再依赖 `/api-config` 伪接口
 - [ ] 项目工作流 — 剪辑成片
 - [ ] 创作页（生图/生视频）
 - [ ] 资产库

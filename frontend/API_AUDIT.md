@@ -138,12 +138,12 @@
 ### 11. API 配置弹窗 — `ApiConfigModal.jsx`
 
 **问题：**
-- `testConnection`：`Math.random() > 0.4` 模拟成功/失败
-- 保存配置：无 `POST /api-config`
-- 硬编码：日期 "2026-01-01"、模型数量 23
+- 原 `testConnection` 使用 `Math.random()` 模拟成功/失败
+- 原 `apiGetApiConfig` / `apiSaveApiConfig` 假设存在 `/api-config` 单接口
+- 原卡片信息写死日期 "2026-01-01"、模型数量 23
 
-**缺失接口：** `POST /api-config/test`、`POST /api-config`  
-**状态：** ✅ `apiTestConnection()`、`apiSaveApiConfig(data)` 已封装至 `src/api/config.js`，ApiConfigModal.jsx 改为 import 引用
+**真实后端接口：** `GET/POST/PATCH/DELETE /api/providers`、`POST /api/providers/{provider_id}/test`、`POST /api/providers/oneclick-setup`、`GET/POST/PATCH/DELETE /api/models`  
+**状态：** ✅ 已完成真实聚合适配；`src/api/config.js` 负责把 `providers + models + oneclick-setup` 归一成弹窗 state，`ApiConfigModal.jsx` 已移除测试 mock 与写死展示数据
 
 ---
 
