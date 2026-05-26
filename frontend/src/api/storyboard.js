@@ -23,6 +23,26 @@ function parseDuration(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function normalizeVideoResolution(value) {
+  const normalized = String(value || '').trim().toUpperCase();
+  return normalized || undefined;
+}
+
+function normalizeOptionalMediaUrl(url) {
+  return url ? normalizeMediaUrl(url) : undefined;
+}
+
+function resolveStoryboardReferenceMode(params = {}) {
+  const explicit = String(params.referenceMode || params.reference_mode || '').trim();
+  if (explicit) return explicit;
+
+  if (params.mode === 'first-last') {
+    return extractMediaUrl(params.lastFrame) ? 'video_ref' : 'first_frame';
+  }
+
+  return 'full';
+}
+
 function normalizeNarrationSegments(storyboard) {
   const rawSegments = storyboard?.gen_params?.narration_segments;
   if (Array.isArray(rawSegments) && rawSegments.length > 0) {
@@ -91,6 +111,7 @@ function buildVideoMedia(storyboard) {
 
   return {
     id: storyboard?.video_asset_id || (storyboard?.id ? `${storyboard.id}-video` : url),
+    assetId: storyboard?.video_asset_id || (storyboard?.id ? `${storyboard.id}-video` : url),
     url,
     name: `shot-${storyboard?.shot_number || 1}-video.mp4`,
     type: 'video',
@@ -104,6 +125,9 @@ function buildVideoMedia(storyboard) {
     thumbnailUrl:
       normalizeMediaUrl(storyboard?.video_thumbnail_url) ||
       normalizeMediaUrl(storyboard?.image_url),
+    promptRaw: storyboard?.gen_params?.prompt_raw || storyboard?.content || '',
+    promptResolved: storyboard?.gen_params?.prompt_resolved || '',
+    assetBindings: Array.isArray(storyboard?.gen_params?.asset_bindings) ? storyboard.gen_params.asset_bindings : [],
     finalized: Boolean(storyboard?.gen_params?.video_finalized),
   };
 }
@@ -137,6 +161,56 @@ function serializeMainRefs(mainRefs) {
 function extractMediaUrl(media) {
   if (!media) return null;
   return normalizeMediaUrl(media?.url || media?.imageUrl || media?.videoUrl || media);
+}
+
+function extractMediaAssetId(media) {
+  if (!media) return undefined;
+  return media.assetId || media.asset_id || media.id || undefined;
+}
+
+function normalizeStoryboardVideoMention(item = {}) {
+  const displayText = String(item.display_text || item.displayText || '').trim();
+  if (!displayText) return null;
+  return {
+    mention_id: item.mention_id || item.mentionId || undefined,
+    asset_id: item.asset_id || item.assetId || undefined,
+    asset_type: item.asset_type || item.assetType || undefined,
+    asset_name: item.asset_name || item.assetName || undefined,
+    display_text: displayText,
+    start: Number.isInteger(item.start) ? item.start : undefined,
+    end: Number.isInteger(item.end) ? item.end : undefined,
+    intended_role: item.intended_role || item.intendedRole || undefined,
+  };
+}
+
+function normalizeStoryboardVideoAttachment(item = {}) {
+  const assetType = String(item.asset_type || item.assetType || item.type || '').trim();
+  const url = normalizeOptionalMediaUrl(item.url || item.imageUrl || item.videoUrl || item.audioUrl);
+  if (!assetType || !url) return null;
+  return {
+    asset_id: item.asset_id || item.assetId || item.id || undefined,
+    asset_type: assetType,
+    asset_name: item.asset_name || item.assetName || item.name || undefined,
+    url,
+    role: item.role || undefined,
+    source: item.source || undefined,
+  };
+}
+
+function resolveStoryboardVideoReferenceImages(params = {}) {
+  const directReferences = Array.isArray(params.referenceImages)
+    ? params.referenceImages
+    : Array.isArray(params.reference_images)
+      ? params.reference_images
+      : [];
+
+  const mergedReferences = [
+    ...directReferences,
+    params.referenceSubject,
+    params.referenceImage,
+  ];
+
+  return [...new Set(mergedReferences.map((item) => extractMediaUrl(item)).filter(Boolean))];
 }
 
 export function normalizeStoryboard(storyboard) {
@@ -366,6 +440,18 @@ export async function apiGenerateImage(projectId, shotId, params = {}) {
 }
 
 export async function apiGenerateVideo(projectId, shotId, params = {}) {
+  const referenceMode = resolveStoryboardReferenceMode(params);
+  const referenceImages = resolveStoryboardVideoReferenceImages(params);
+  const attachments = Array.isArray(params.attachments)
+    ? params.attachments.map(normalizeStoryboardVideoAttachment).filter(Boolean)
+    : undefined;
+  const mentions = Array.isArray(params.mentions)
+    ? params.mentions.map(normalizeStoryboardVideoMention).filter(Boolean)
+    : undefined;
+  const referenceImageAssetIds = Array.isArray(params.reference_image_asset_ids || params.referenceImageAssetIds)
+    ? (params.reference_image_asset_ids || params.referenceImageAssetIds).map((value) => String(value || '').trim()).filter(Boolean)
+    : undefined;
+
   const response = await apiRequest(
     `/api/projects/${projectId}/storyboards/${shotId}/generate-video`,
     {
@@ -374,13 +460,29 @@ export async function apiGenerateVideo(projectId, shotId, params = {}) {
         mode: params.mode || undefined,
         prompt: params.prompt?.trim() || undefined,
         model: params.model || undefined,
-        first_frame_url: extractMediaUrl(params.firstFrame),
-        last_frame_url: extractMediaUrl(params.lastFrame),
+        reference_mode: referenceMode,
+        first_frame_url:
+          referenceMode === 'full' || referenceMode === 'video_ref' || referenceMode === 'first_frame'
+            ? extractMediaUrl(params.firstFrame)
+            : undefined,
+        last_frame_url:
+          referenceMode === 'full' || referenceMode === 'video_ref' || referenceMode === 'last_frame'
+            ? extractMediaUrl(params.lastFrame)
+            : undefined,
         duration: parseDuration(params.duration) ?? undefined,
-        resolution: params.resolution || params.quality || undefined,
+        resolution: normalizeVideoResolution(params.resolution || params.quality),
         sound_effect: Boolean(params.sound),
-        reference_video_url: extractMediaUrl(params.referenceVideo),
-        reference_audio_url: extractMediaUrl(params.referenceAudio),
+        reference_video_url: referenceMode === 'full' ? extractMediaUrl(params.referenceVideo) : undefined,
+        reference_audio_url: referenceMode === 'full' ? extractMediaUrl(params.referenceAudio) : undefined,
+        reference_images: referenceImages.length > 0 ? referenceImages : undefined,
+        mentions: mentions?.length ? mentions : undefined,
+        attachments: attachments?.length ? attachments : undefined,
+        first_frame_asset_id: extractMediaAssetId(params.firstFrame),
+        last_frame_asset_id: extractMediaAssetId(params.lastFrame),
+        reference_video_asset_id: extractMediaAssetId(params.referenceVideo),
+        reference_audio_asset_id: extractMediaAssetId(params.referenceAudio),
+        reference_image_asset_ids: referenceImageAssetIds?.length ? referenceImageAssetIds : undefined,
+        mentioned_subjects: Array.isArray(params.mentionedSubjects) ? params.mentionedSubjects : undefined,
         ratio: params.ratio || undefined,
         generate_mode: params.generateMode || undefined,
       },

@@ -28,6 +28,7 @@ from app.schemas.subject import (
     SubjectUpdate,
 )
 from app.schemas.subject_image import SubjectImageResponse
+from app.services.asset_recycle import apply_asset_visibility
 from app.services.subject_extract import extract_subjects
 from app.services.image_gen import image_gen_service
 from app.services.model_capabilities import resolve_user_model, validate_image_request
@@ -101,8 +102,9 @@ def _is_primary_reference_asset(asset: Asset) -> bool:
 
 async def _get_subject_assets(subject_id: UUID, db: AsyncSession) -> list[Asset]:
     result = await db.execute(
-        select(Asset)
-        .where(Asset.subject_id == subject_id, Asset.asset_type == "image")
+        apply_asset_visibility(
+            select(Asset).where(Asset.subject_id == subject_id, Asset.asset_type == "image")
+        )
         .order_by(Asset.created_at.desc())
     )
     return result.scalars().all()
@@ -192,9 +194,11 @@ async def _get_latest_generate_config(subject_id: UUID, db: AsyncSession) -> Sub
 
 async def _sync_candidate_primary_state(subject: Subject, primary_image: SubjectImage | None, db: AsyncSession) -> None:
     asset_result = await db.execute(
-        select(Asset).where(
-            Asset.subject_id == subject.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.subject_id == subject.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     for asset in asset_result.scalars().all():
@@ -761,10 +765,12 @@ async def bind_subject_reference_images(
 
     target_ids = {UUID(asset_id) for asset_id in req.asset_ids}
     result = await db.execute(
-        select(Asset).where(
-            Asset.id.in_(target_ids),
-            Asset.user_id == user.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_(target_ids),
+                Asset.user_id == user.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     assets = result.scalars().all()
@@ -976,10 +982,13 @@ async def delete_subject_image(
 
     was_primary = img.is_primary
     asset_result = await db.execute(
-        select(Asset).where(
-            Asset.subject_id == subject_uuid,
-            Asset.asset_type == "image",
-            Asset.file_url == img.image_url,
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.subject_id == subject_uuid,
+                Asset.asset_type == "image",
+                Asset.file_url == img.image_url,
+            ),
+            include_deleted=True,
         )
     )
     linked_assets = asset_result.scalars().all()

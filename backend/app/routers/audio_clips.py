@@ -11,7 +11,7 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.audio_clip import AudioClip
 from app.models.asset import Asset
-from app.services.media_storage import persist_remote_file
+from app.services.media_storage import get_media_fallback_extension, persist_if_external
 from app.services.tts import tts_service
 from app.services.user_api_key import get_user_api_key
 
@@ -86,16 +86,18 @@ async def generate_audio(
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"配音生成失败: {str(e)}")
 
-    audio_url = tts_result["url"]
-    if audio_url.startswith(("http://", "https://")):
-        try:
-            audio_url = await persist_remote_file(
-                audio_url,
-                f"audio-clips/{project_id}",
-                fallback_extension=".mp3",
-            )
-        except Exception:
-            audio_url = tts_result["url"]
+    try:
+        audio_url = await persist_if_external(
+            tts_result["url"],
+            f"audio-clips/{project_id}",
+            fallback_extension=get_media_fallback_extension("audio"),
+            url_label="配音文件地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"配音文件落盘失败: {str(exc)}") from exc
+
+    if not audio_url:
+        raise HTTPException(status_code=502, detail="配音生成失败: 未返回可保存的音频地址")
 
     clip = AudioClip(
         user_id=user.id,

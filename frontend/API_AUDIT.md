@@ -199,9 +199,23 @@
 
 ---
 
+### 17. 创作页 / 资产库 — 创作视频封面与下载链路
+
+**问题：**
+- 创作页和资产库会把视频 `url` 直接作为 `<img src>` 兜底，上传视频或无 `thumbnail_url` 时会出现黑色封面
+- 创作视频下载原先直接走原始 URL，未复用后端托管下载；资产库批量下载还依赖 `/api/creation/videos?page=1&page_size=100` 本地筛选
+
+**涉及文件：** `CreationPage.jsx`、`CreationWorkspaceChrome.jsx`、`AssetsPage.jsx`、`src/api/creation.js`、`src/api/assets.js`、`backend/app/routers/creation.py`  
+**状态：** ✅ 已修复（2026-05-26）
+- 后端新增 `GET /api/creation/videos/{video_id}/download` 与 `POST /api/creation/videos/batch-download`
+- 前端创作页与资产库统一切到后端下载接口
+- 视频预览图改为只接受真实图片缩略图；无缩略图时显示视频占位，不再把 `mp4` 当图片预览
+
+---
+
 ## P3 — 静态展示数据（低优先级）
 
-### 17. 资产页面 — `AssetsPage.jsx`
+### 18. 资产页面 — `AssetsPage.jsx`
 
 **硬编码数据：**
 - `MOCK_DETAIL`：资产详情（名称/描述/prompt/模型/比例/分辨率/生成时间/图片 URL）
@@ -237,4 +251,5 @@
 | 14 | P2 | PARAM_OPTIONS 硬编码 | `StoryboardPage.jsx` | ⬜ 待修复 |
 | 15 | P2 | EPISODES 兜底假数据 | `StoryboardPage.jsx` | ⬜ 待修复 |
 | 16 | P2 | 批量弹窗模型列表硬编码 | `StoryboardPage.jsx` | ⬜ 待修复 |
-| 17 | P3 | 资产页面 | `AssetsPage.jsx` | ⬜ 待修复 |
+| 17 | P2 | 创作视频封面与下载链路 | `CreationPage.jsx` + `AssetsPage.jsx` + `src/api/creation.js` + `src/api/assets.js` | ✅ 已修复 |
+| 18 | P3 | 资产页面 | `AssetsPage.jsx` | ⬜ 待修复 |

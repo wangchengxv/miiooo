@@ -1,6 +1,6 @@
 # miioo 项目进度管理文档
 
-> 最后更新：2026-05-20（ProfileModal 交互补全 + ApiConfigModal 模型列表接入 API 规范）
+> 最后更新：2026-05-26（创作页/资产库视频封面与下载修复）
 
 ---
 
@@ -247,6 +247,10 @@ miioo/
   - `src/api/config.js` 已改为真实编排 `GET/POST/PATCH/DELETE /api/providers`、`GET/POST/PATCH/DELETE /api/models`、`POST /api/providers/oneclick-setup`
   - `ApiConfigModal` 打开时调用 `apiGetApiConfig()` 初始化 state，并在保存/测试时通过 `apiSaveApiConfig()` / `apiTestConnection()` 与后端同步
   - 已移除写死模型数、写死日期和连接测试 mock，页面不再依赖 `/api-config` 伪接口
+- [x] 创作页 / 资产库 — 视频资产封面与下载修复（2026-05-26）：
+  - `backend/app/routers/creation.py` 新增创作视频单个下载与批量 ZIP 下载接口，前端不再绕过后端直连原始视频 URL
+  - `src/api/creation.js`、`src/api/assets.js` 统一创作视频下载链路，去掉资产库创作视频下载对 `/api/creation/videos?page_size=100` 的隐式依赖
+  - 视频封面兜底改为“仅缩略图可作为图片预览”，无缩略图时在创作页和资产库显示视频占位图标，不再把 `mp4` 地址直接塞进 `<img>`
 - [ ] 项目工作流 — 剪辑成片
 - [ ] 创作页（生图/生视频）
 - [ ] 资产库

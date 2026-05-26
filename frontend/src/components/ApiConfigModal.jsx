@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Toggle from './Toggle';
+import FloatingToast from './FloatingToast';
 import {
   apiCreateCustomProvider,
   apiDeleteCustomProvider,
@@ -72,6 +73,7 @@ function createDefaultState() {
     activeModelTab: '对话模型',
     activeCustomProviderId: null,
     onelinkApiKey: '',
+    onelinkApiKeyMasked: '',
     onelinkCreatedDate: '',
     customProviders: [],
     customProviderDraft: createCustomProviderDraft(),
@@ -84,25 +86,6 @@ function createDefaultState() {
     onelinkModelDraft: createEmptyModelDraft(),
     customProviderModelDraft: createEmptyModelDraft(),
   };
-}
-
-function CheckCircleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
-      <circle cx="8" cy="8" r="7" stroke="#52BF92" strokeWidth="1.333" />
-      <path d="M4.667 8L7 10.333L11.333 6" stroke="#52BF92" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function AlertCircleIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
-      <circle cx="8" cy="8" r="7" stroke="#D13A3B" strokeWidth="1.333" />
-      <path d="M8 5v3.333" stroke="#D13A3B" strokeWidth="1.333" strokeLinecap="round" />
-      <circle cx="8" cy="11" r="0.667" fill="#D13A3B" />
-    </svg>
-  );
 }
 
 function CloseIcon() {
@@ -204,28 +187,6 @@ function AccentButton({ children, className = '', onClick, type = 'button', text
         {children}
       </div>
     </button>
-  );
-}
-
-function Toast({ toasts }) {
-  return (
-    <div className="fixed top-[24px] left-1/2 z-[200] flex -translate-x-1/2 flex-col items-center gap-[8px] pointer-events-none">
-      {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          className="flex items-center gap-[8px] rounded-lg px-[16px] py-[10px] text-sm/4.5"
-          style={{
-            background: '#1D1E1E',
-            boxShadow: '0px 4px 16px rgba(0,0,0,0.6), inset 0px 0px 0px 1px rgba(255,255,255,0.08)',
-            fontFamily: FONT,
-            animation: 'toast-in 0.2s ease',
-          }}
-        >
-          {toast.type === 'success' ? <CheckCircleIcon /> : <AlertCircleIcon />}
-          <span className={toast.type === 'success' ? 'text-[#52BF92]' : 'text-[#D13A3B]'}>{toast.message}</span>
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -695,8 +656,6 @@ function MainModal({
             OneLinkAI 会根据后端预置模型自动同步当前账号可用模型，现已接入 {onelinkModelCount} 个模型。
             <br />
             您也可以添加自定义 API 服务商，并为不同服务商维护独立模型列表。
-            <br />
-            当前弹窗展示的服务商状态、模型开关和测试结果均来自真实后端配置，不再使用本地模拟数据。
           </div>
         </div>
       </div>
@@ -1003,7 +962,8 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       mainConfigured: config.mainConfigured ?? current.mainConfigured,
       onelinkProviderId: config.onelinkProviderId ?? current.onelinkProviderId,
       onelinkEnabled: config.onelinkEnabled ?? current.onelinkEnabled,
-      onelinkApiKey: config.onelinkApiKey ?? current.onelinkApiKey,
+      onelinkApiKey: '',
+      onelinkApiKeyMasked: config.onelinkApiKeyMasked ?? current.onelinkApiKeyMasked,
       onelinkCreatedDate: config.onelinkCreatedDate ?? current.onelinkCreatedDate,
       onelinkModelsByTab: config.onelinkModelsByTab ?? current.onelinkModelsByTab,
       customProviders: config.customProviders ?? current.customProviders,
@@ -1338,7 +1298,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
           <ConfigModelModal
             title="配置OneLinkAI API"
             apiValue={state.onelinkApiKey}
-            apiPlaceholder="输入你的API"
+            apiPlaceholder={state.onelinkApiKeyMasked || '输入你的API'}
             onApiChange={(event) => updateState('onelinkApiKey', event.target.value)}
             activeTab={state.activeModelTab}
             onChangeTab={(tab) => updateState('activeModelTab', tab)}
@@ -1398,7 +1358,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
 
   return (
     <>
-      <Toast toasts={toasts} />
+      <FloatingToast toasts={toasts} />
       {confirmDelete && (
         <ConfirmDeleteModal
           onConfirm={handleConfirmDelete}

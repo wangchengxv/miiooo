@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FONT,
   IconArrowUp,
@@ -53,7 +53,7 @@ function PromptTextArea({
       value={value}
       disabled={disabled}
       onChange={(event) => {
-        onChange(event.target.value);
+        onChange(event.target.value, event.target.selectionStart ?? event.target.value.length);
         const element = textareaRef.current;
         if (element) {
           element.style.height = 'auto';
@@ -80,22 +80,10 @@ function PromptTextArea({
   );
 }
 
-const IMAGE_RATIO_OPTIONS = ['16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '1:1', '21:9'];
-const IMAGE_RESOLUTION_OPTIONS = ['0.5K', '1K', '2K', '3K', '4K', '1080p'];
-const IMAGE_COUNT_OPTIONS = ['1', '2', '3', '4'];
-const VIDEO_RATIO_OPTIONS = ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9'];
-const VIDEO_RESOLUTION_OPTIONS = ['720p', '1080p', '2K', '4K'];
-const VIDEO_DURATION_OPTIONS = ['auto', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '2', '3'];
 const CREATION_TYPE_OPTIONS = [
   { value: 'image', label: '图片生成', icon: IconImage },
   { value: 'video', label: '视频生成', icon: IconVideo },
   { value: 'audio', label: '配音生成', icon: IconAudio },
-];
-const VIDEO_REFERENCE_MODE_OPTIONS = [
-  { value: 'full', label: '全能参考' },
-  { value: 'video_ref', label: '首尾帧' },
-  { value: 'first_frame', label: '首帧参考' },
-  { value: 'last_frame', label: '尾帧参考' },
 ];
 
 function IconChevronDown({ color = '#FFFFFF80' }) {
@@ -351,6 +339,222 @@ function AddReferenceTile({ onClick, subLabel }) {
   );
 }
 
+function VideoQuotaBadge({ item }) {
+  if (!item) return null;
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '4px 8px',
+        borderRadius: '999px',
+        border: `1px solid ${item.exceeded ? 'rgba(247,95,95,0.28)' : 'rgba(255,255,255,0.08)'}`,
+        backgroundColor: item.exceeded ? 'rgba(247,95,95,0.14)' : 'rgba(255,255,255,0.05)',
+      }}
+    >
+      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : '#FFFFFFA3' }}>
+        {item.label}
+      </span>
+      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : '#FFFFFFCC' }}>
+        {item.used}/{item.limit}
+      </span>
+      <span style={{ fontFamily: FONT, fontSize: '11px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : '#FFFFFF66' }}>
+        剩余 {item.remaining}
+      </span>
+    </div>
+  );
+}
+
+function UnifiedAssetActionButton({ label, onClick, icon = null }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        height: '28px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '0 10px',
+        borderRadius: '999px',
+        border: '1px solid rgba(255,255,255,0.08)',
+        backgroundColor: '#151515',
+        color: '#FFFFFFCC',
+        fontFamily: FONT,
+        fontSize: '12px',
+        lineHeight: '16px',
+        cursor: 'pointer',
+      }}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function buildVideoRoleOptions(assetType, capabilities = {}) {
+  const referenceModes = Array.isArray(capabilities.referenceModes) ? capabilities.referenceModes : [];
+  const imageSupported = Number(capabilities.maxReferenceImages || 0) > 0;
+  const videoSupported = capabilities.supportsReferenceVideo && Number(capabilities.maxReferenceVideos || 0) > 0;
+  const audioSupported = capabilities.supportsReferenceAudio && Number(capabilities.maxReferenceAudios || 0) > 0;
+
+  if (assetType === 'image') {
+    const options = [{ value: '', label: '未绑定' }];
+    if (imageSupported && referenceModes.includes('full')) {
+      options.push({ value: 'reference_image', label: '参考图' });
+    }
+    if (imageSupported && (referenceModes.includes('first_frame') || referenceModes.includes('video_ref') || referenceModes.includes('full'))) {
+      options.push({ value: 'first_frame', label: '首帧' });
+    }
+    if (imageSupported && Number(capabilities.maxReferenceImages || 0) > 1 && (referenceModes.includes('last_frame') || referenceModes.includes('video_ref') || referenceModes.includes('full'))) {
+      options.push({ value: 'last_frame', label: '尾帧' });
+    }
+    return options;
+  }
+
+  if (assetType === 'video') {
+    return [
+      { value: '', label: '未绑定' },
+      ...(videoSupported ? [{ value: 'reference_video', label: '参考视频' }] : []),
+    ];
+  }
+
+  return [
+    { value: '', label: '未绑定' },
+    ...(audioSupported ? [{ value: 'reference_audio', label: '参考音频' }] : []),
+  ];
+}
+
+function VideoAssetChip({ item, videoCapabilities, onRoleChange, onInsertMention, onRemove }) {
+  const previewUrl = item.previewUrl || item.thumbnailUrl || item.url;
+  const roleOptions = buildVideoRoleOptions(item.assetType, videoCapabilities);
+  const selectedRole = roleOptions.some((option) => option.value === (item.assignedRole || '')) ? (item.assignedRole || '') : '';
+
+  return (
+    <div
+      style={{
+        minWidth: '210px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        padding: '8px',
+        borderRadius: '12px',
+        border: '1px solid rgba(255,255,255,0.08)',
+        backgroundColor: '#101010',
+      }}
+    >
+      <div
+        style={{
+          width: '44px',
+          height: '44px',
+          borderRadius: '8px',
+          overflow: 'hidden',
+          border: '1px solid rgba(255,255,255,0.08)',
+          flexShrink: 0,
+          backgroundColor: 'rgba(255,255,255,0.08)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        {item.assetType === 'image' && previewUrl ? <img src={previewUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : null}
+        {item.assetType === 'video' ? <IconVideo color="#FFFFFFCC" /> : null}
+        {item.assetType === 'audio' ? <IconAudio color="#FFFFFFCC" /> : null}
+      </div>
+      <div style={{ display: 'flex', flex: 1, minWidth: 0, flexDirection: 'column', gap: '6px' }}>
+        <div
+          style={{
+            color: '#FFFFFF',
+            fontFamily: FONT,
+            fontSize: '12px',
+            lineHeight: '16px',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {item.name}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <select
+            value={selectedRole}
+            onChange={(event) => onRoleChange(item, event.target.value)}
+            style={{
+              minWidth: '84px',
+              height: '26px',
+              borderRadius: '999px',
+              border: '1px solid rgba(255,255,255,0.08)',
+              backgroundColor: '#151515',
+              color: '#FFFFFFCC',
+              fontFamily: FONT,
+              fontSize: '12px',
+              lineHeight: '16px',
+              padding: '0 10px',
+            }}
+          >
+            {roleOptions.map((option) => (
+              <option key={option.value || 'none'} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => onInsertMention(item)}
+            style={{
+              height: '26px',
+              padding: '0 10px',
+              borderRadius: '999px',
+              border: '1px solid rgba(255,255,255,0.08)',
+              backgroundColor: '#151515',
+              color: '#FFFFFFCC',
+              fontFamily: FONT,
+              fontSize: '12px',
+              lineHeight: '16px',
+              cursor: 'pointer',
+            }}
+          >
+            @ 引用
+          </button>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => onRemove(item)}
+        style={{
+          width: '24px',
+          height: '24px',
+          borderRadius: '999px',
+          border: 'none',
+          backgroundColor: 'rgba(255,255,255,0.08)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer',
+          padding: 0,
+          flexShrink: 0,
+        }}
+      >
+        <IconClose color="#FFFFFFCC" />
+      </button>
+    </div>
+  );
+}
+
+function findMentionQuery(text, cursorPosition) {
+  const cursor = Number.isFinite(cursorPosition) ? cursorPosition : text.length;
+  const beforeCursor = text.slice(0, cursor);
+  const match = beforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[1] || '';
+  return {
+    query,
+    replaceStart: cursor - query.length - 1,
+    replaceEnd: cursor,
+  };
+}
+
 function SubmitButton({ disabled, onClick, loading = false }) {
   return (
     <button
@@ -514,10 +718,10 @@ function CreationTypeSelector({ activeTab, onChange }) {
   );
 }
 
-function VideoReferenceModeSelector({ value, onChange }) {
+function VideoReferenceModeSelector({ value, onChange, options = [] }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
-  const activeOption = VIDEO_REFERENCE_MODE_OPTIONS.find((item) => item.value === value) || VIDEO_REFERENCE_MODE_OPTIONS[0];
+  const activeOption = options.find((item) => item.value === value) || options[0] || { label: '请选择' };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -575,7 +779,7 @@ function VideoReferenceModeSelector({ value, onChange }) {
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            {VIDEO_REFERENCE_MODE_OPTIONS.map((option) => (
+            {options.map((option) => (
               <button
                 key={option.value}
                 type="button"
@@ -614,6 +818,9 @@ function ImageSpecSelector({
   setImageResolution,
   imageCount,
   setImageCount,
+  imageRatioOptions = [],
+  imageResolutionOptions = [],
+  imageCountOptions = [],
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
@@ -652,7 +859,9 @@ function ImageSpecSelector({
         }}
       >
         <span style={{ color: '#FFFFFF66' }}>参数</span>
-        <span style={{ whiteSpace: 'nowrap' }}>{imageRatio} {imageResolution} {imageCount}张</span>
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {[imageRatio, imageResolution, imageCount ? `${imageCount}张` : ''].filter(Boolean).join(' ')}
+        </span>
         <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
           <IconChevronDown color={open ? '#FFFFFF' : '#FFFFFF80'} />
         </span>
@@ -677,7 +886,7 @@ function ImageSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>比例</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' }}>
-                {IMAGE_RATIO_OPTIONS.map((ratio) => (
+                {imageRatioOptions.map((ratio) => (
                   <SelectionOptionButton
                     key={ratio}
                     active={imageRatio === ratio}
@@ -692,7 +901,7 @@ function ImageSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>分辨率</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
-                {IMAGE_RESOLUTION_OPTIONS.map((resolution) => (
+                {imageResolutionOptions.map((resolution) => (
                   <SelectionOptionButton
                     key={resolution}
                     active={imageResolution === resolution}
@@ -707,7 +916,7 @@ function ImageSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>数量</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' }}>
-                {IMAGE_COUNT_OPTIONS.map((count) => (
+                {imageCountOptions.map((count) => (
                   <SelectionOptionButton
                     key={count}
                     active={imageCount === count}
@@ -732,6 +941,9 @@ function VideoSpecSelector({
   setVideoResolution,
   videoDuration,
   setVideoDuration,
+  videoRatioOptions = [],
+  videoResolutionOptions = [],
+  videoDurationOptions = [],
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
@@ -797,7 +1009,7 @@ function VideoSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>比例</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' }}>
-                {VIDEO_RATIO_OPTIONS.map((ratio) => (
+                {videoRatioOptions.map((ratio) => (
                   <SelectionOptionButton
                     key={ratio}
                     active={videoRatio === ratio}
@@ -812,7 +1024,7 @@ function VideoSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>分辨率</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
-                {VIDEO_RESOLUTION_OPTIONS.map((resolution) => (
+                {videoResolutionOptions.map((resolution) => (
                   <SelectionOptionButton
                     key={resolution}
                     active={videoResolution === resolution}
@@ -827,7 +1039,7 @@ function VideoSpecSelector({
             <div>
               <div style={{ marginBottom: '8px', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FFFFFF59' }}>时长</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' }}>
-                {VIDEO_DURATION_OPTIONS.map((duration) => (
+                {videoDurationOptions.map((duration) => (
                   <SelectionOptionButton
                     key={duration}
                     active={videoDuration === duration}
@@ -1106,6 +1318,10 @@ export function ImagePromptBar({
   setImageResolution,
   imageCount,
   setImageCount,
+  imageRatioOptions,
+  imageResolutionOptions,
+  imageCountOptions,
+  imageCapabilitySummary,
   imageReferences,
   onRemoveReference,
   onLocalUpload,
@@ -1155,6 +1371,19 @@ export function ImagePromptBar({
           }}
         />
       </div>
+      {imageCapabilitySummary?.text ? (
+        <div
+          style={{
+            paddingTop: '8px',
+            color: '#FFFFFF73',
+            fontFamily: FONT,
+            fontSize: '11px',
+            lineHeight: '16px',
+          }}
+        >
+          {imageCapabilitySummary.text}
+        </div>
+      ) : null}
 
       <div
         style={{
@@ -1176,6 +1405,9 @@ export function ImagePromptBar({
             setImageResolution={setImageResolution}
             imageCount={imageCount}
             setImageCount={setImageCount}
+            imageRatioOptions={imageRatioOptions}
+            imageResolutionOptions={imageResolutionOptions}
+            imageCountOptions={imageCountOptions}
           />
         </div>
         <SubmitButton disabled={!imagePrompt.trim() || saving} onClick={onSubmit} loading={saving} />
@@ -1201,39 +1433,117 @@ export function VideoPromptBar({
   setVideoResolution,
   videoDuration,
   setVideoDuration,
+  videoRatioOptions,
+  videoResolutionOptions,
+  videoDurationOptions,
   videoReferenceMode,
   setVideoReferenceMode,
+  videoReferenceModeOptions,
+  videoCapabilities,
   videoWithAudio,
   setVideoWithAudio,
-  firstFrame,
-  setFirstFrame,
-  lastFrame,
-  setLastFrame,
-  referenceVideo,
-  setReferenceVideo,
-  referenceAudio,
-  setReferenceAudio,
-  onLocalFirstFrameUpload,
-  onLocalLastFrameUpload,
+  videoAssetPool,
+  videoMentions,
+  setVideoMentions,
+  onBindVideoAssetRole,
+  onRemoveVideoAsset,
+  onLocalVideoAssetUpload,
   onOpenPicker,
+  videoQuotaSummary,
   onSubmit,
   saving,
 }) {
   const textareaRef = useRef(null);
-  const firstInputRef = useRef(null);
-  const lastInputRef = useRef(null);
+  const imageInputRef = useRef(null);
+  const videoInputRef = useRef(null);
+  const audioInputRef = useRef(null);
+  const assetEntryWrapRef = useRef(null);
+  const [assetEntryOpen, setAssetEntryOpen] = useState(false);
+  const [mentionState, setMentionState] = useState({ open: false, query: '', replaceStart: 0, replaceEnd: 0 });
+  const supportsImageAssets = Number(videoCapabilities?.maxReferenceImages || 0) > 0;
+  const supportsVideoAssets = Boolean(videoCapabilities?.supportsReferenceVideo) && Number(videoCapabilities?.maxReferenceVideos || 0) > 0;
+  const supportsAudioAssets = Boolean(videoCapabilities?.supportsReferenceAudio) && Number(videoCapabilities?.maxReferenceAudios || 0) > 0;
+  const hasAnyReferenceInputs = supportsImageAssets || supportsVideoAssets || supportsAudioAssets;
 
-  const showFullReferenceMode = videoReferenceMode === 'full';
-  const showFirstFrame = showFullReferenceMode || videoReferenceMode === 'video_ref' || videoReferenceMode === 'first_frame';
-  const showLastFrame = showFullReferenceMode || videoReferenceMode === 'video_ref' || videoReferenceMode === 'last_frame';
-  const showReferenceVideo = showFullReferenceMode;
-  const showReferenceAudio = showFullReferenceMode;
+  useEffect(() => {
+    if (!assetEntryOpen) return undefined;
+    function handlePointerDown(event) {
+      if (!assetEntryWrapRef.current?.contains(event.target)) {
+        setAssetEntryOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [assetEntryOpen]);
+
+  const mentionSuggestions = useMemo(() => {
+    const keyword = mentionState.query.trim().toLowerCase();
+    const source = Array.isArray(videoAssetPool) ? videoAssetPool : [];
+    if (!keyword) return source;
+    return source.filter((item) => String(item.name || '').toLowerCase().includes(keyword));
+  }, [mentionState.query, videoAssetPool]);
+
+  function handlePromptChange(nextValue, cursorPosition) {
+    setVideoPrompt(nextValue);
+    setVideoMentions((prev) => prev
+      .map((item) => {
+        const displayText = String(item.displayText || item.display_text || '').trim();
+        if (!displayText) return null;
+        const start = nextValue.indexOf(displayText);
+        if (start < 0) return null;
+        return {
+          ...item,
+          start,
+          end: start + displayText.length,
+        };
+      })
+      .filter(Boolean));
+    const mentionQuery = findMentionQuery(nextValue, cursorPosition);
+    if (mentionQuery) {
+      setMentionState({ open: true, ...mentionQuery });
+    } else {
+      setMentionState({ open: false, query: '', replaceStart: 0, replaceEnd: 0 });
+    }
+  }
+
+  function insertMention(asset) {
+    if (!asset) return;
+    const mentionText = `@${asset.name}`;
+    const element = textareaRef.current;
+    const fallbackEnd = Number.isFinite(element?.selectionStart) ? element.selectionStart : videoPrompt.length;
+    const replaceStart = mentionState.open ? mentionState.replaceStart : fallbackEnd;
+    const replaceEnd = mentionState.open ? mentionState.replaceEnd : fallbackEnd;
+    const nextPrompt = `${videoPrompt.slice(0, replaceStart)}${mentionText} ${videoPrompt.slice(replaceEnd)}`;
+    setVideoPrompt(nextPrompt);
+    setVideoMentions((prev) => {
+      const exists = prev.some((item) => (item.assetId || item.asset_id) === asset.assetId && item.displayText === mentionText);
+      if (exists) return prev;
+      return [
+        ...prev,
+        {
+          assetId: asset.assetId,
+          assetType: asset.assetType,
+          assetName: asset.name,
+          displayText: mentionText,
+          start: replaceStart,
+          end: replaceStart + mentionText.length,
+        },
+      ];
+    });
+    setMentionState({ open: false, query: '', replaceStart: 0, replaceEnd: 0 });
+    window.requestAnimationFrame(() => {
+      if (!element) return;
+      element.focus();
+      const nextCursor = replaceStart + mentionText.length + 1;
+      element.setSelectionRange(nextCursor, nextCursor);
+    });
+  }
 
   return (
     <PromptShell>
       <PromptTextArea
         value={videoPrompt}
-        onChange={setVideoPrompt}
+        onChange={handlePromptChange}
         textareaRef={textareaRef}
         placeholder="请描述你想生成的视频内容、镜头动作和节奏"
         disabled={saving}
@@ -1244,59 +1554,196 @@ export function VideoPromptBar({
           }
         }}
       />
+      {mentionState.open && mentionSuggestions.length ? (
+        <div
+          style={{
+            marginTop: '8px',
+            borderRadius: '14px',
+            border: '1px solid rgba(255,255,255,0.08)',
+            backgroundColor: '#0D0D0D',
+            padding: '8px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+          }}
+        >
+          {mentionSuggestions.slice(0, 6).map((asset) => (
+            <button
+              key={asset.assetId || asset.id}
+              type="button"
+              onClick={() => insertMention(asset)}
+              style={{
+                height: '34px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: 'rgba(255,255,255,0.06)',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '0 10px',
+                cursor: 'pointer',
+                fontFamily: FONT,
+                fontSize: '12px',
+                lineHeight: '16px',
+                textAlign: 'left',
+              }}
+            >
+              <span style={{ color: '#FFFFFF66' }}>@</span>
+              <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{asset.name}</span>
+              <span style={{ color: '#FFFFFF66' }}>{asset.assetType === 'image' ? '图片' : asset.assetType === 'video' ? '视频' : '音频'}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', paddingTop: '4px' }}>
-        {showFirstFrame && firstFrame ? (
-          <ReferenceThumb item={firstFrame} label="首帧" onRemove={() => setFirstFrame(null)} />
-        ) : null}
-        {showFirstFrame && !firstFrame ? (
-          <AddReferenceTile onClick={() => firstInputRef.current?.click()} subLabel="首帧" />
-        ) : null}
-        {showLastFrame && lastFrame ? (
-          <ReferenceThumb item={lastFrame} label="尾帧" onRemove={() => setLastFrame(null)} />
-        ) : null}
-        {showLastFrame && !lastFrame ? (
-          <AddReferenceTile onClick={() => lastInputRef.current?.click()} subLabel="尾帧" />
-        ) : null}
-        {showReferenceVideo && referenceVideo ? (
-          <ReferenceThumb item={referenceVideo} label="视频" onRemove={() => setReferenceVideo(null)} />
-        ) : null}
-        {showReferenceVideo && !referenceVideo ? (
-          <AddReferenceTile onClick={() => onOpenPicker('reference-video', 'video')} subLabel="视频" />
-        ) : null}
-        {showReferenceAudio && referenceAudio ? (
-          <ReferenceThumb item={referenceAudio} label="音频" onRemove={() => setReferenceAudio(null)} />
-        ) : null}
-        {showReferenceAudio && !referenceAudio ? (
-          <AddReferenceTile onClick={() => onOpenPicker('reference-audio', 'audio')} subLabel="音频" />
-        ) : null}
-
-        {showFirstFrame ? (
+      <div style={{ paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div ref={assetEntryWrapRef} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <AddReferenceTile onClick={() => setAssetEntryOpen((prev) => !prev)} subLabel="素材" />
+          <div
+            style={{
+              fontFamily: FONT,
+              fontSize: '12px',
+              lineHeight: '18px',
+              color: '#FFFFFF80',
+            }}
+          >
+            {hasAnyReferenceInputs
+              ? '统一入口会按当前模型能力显示可用的图片、视频、音频入口，再在素材池里绑定首帧、尾帧、参考视频和参考音频。'
+              : '当前模型不支持额外参考素材，仅保留纯提示词生成。'}
+          </div>
+          {assetEntryOpen ? (
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 'calc(100% + 10px)',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '8px',
+                padding: '10px',
+                borderRadius: '14px',
+                border: '1px solid rgba(255,255,255,0.12)',
+                backgroundColor: '#070707',
+                boxShadow: '0 24px 90px rgba(0,0,0,0.48)',
+                zIndex: 40,
+              }}
+            >
+              {supportsImageAssets ? (
+                <>
+                  <UnifiedAssetActionButton label="上传图片" icon={<IconImage color="#FFFFFFCC" />} onClick={() => imageInputRef.current?.click()} />
+                  <UnifiedAssetActionButton label="选择图片" onClick={() => onOpenPicker('video-unified-image', 'image')} />
+                </>
+              ) : null}
+              {supportsVideoAssets ? (
+                <>
+                  <UnifiedAssetActionButton label="上传视频" icon={<IconVideo color="#FFFFFFCC" />} onClick={() => videoInputRef.current?.click()} />
+                  <UnifiedAssetActionButton label="选择视频" onClick={() => onOpenPicker('video-unified-video', 'video')} />
+                </>
+              ) : null}
+              {supportsAudioAssets ? (
+                <>
+                  <UnifiedAssetActionButton label="上传音频" icon={<IconAudio color="#FFFFFFCC" />} onClick={() => audioInputRef.current?.click()} />
+                  <UnifiedAssetActionButton label="选择音频" onClick={() => onOpenPicker('video-unified-audio', 'audio')} />
+                </>
+              ) : null}
+              {!hasAnyReferenceInputs ? (
+                <div
+                  style={{
+                    padding: '4px 2px',
+                    color: '#FFFFFF66',
+                    fontFamily: FONT,
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                  }}
+                >
+                  当前模型无可用参考素材入口
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <input
-            ref={firstInputRef}
+            ref={imageInputRef}
             type="file"
             accept="image/*"
             style={{ display: 'none' }}
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) onLocalFirstFrameUpload(file);
+              if (file) onLocalVideoAssetUpload('image', file);
               event.target.value = '';
             }}
           />
-        ) : null}
-        {showLastFrame ? (
           <input
-            ref={lastInputRef}
+            ref={videoInputRef}
             type="file"
-            accept="image/*"
+            accept="video/mp4,video/quicktime,.mp4,.mov"
             style={{ display: 'none' }}
             onChange={(event) => {
               const file = event.target.files?.[0];
-              if (file) onLocalLastFrameUpload(file);
+              if (file) onLocalVideoAssetUpload('video', file);
               event.target.value = '';
             }}
           />
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/mpeg,audio/wav,audio/mp3,.mp3,.wav"
+            style={{ display: 'none' }}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onLocalVideoAssetUpload('audio', file);
+              event.target.value = '';
+            }}
+          />
+        </div>
+        {videoQuotaSummary?.metrics?.length || videoQuotaSummary?.promptMetric ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              {videoQuotaSummary.metrics?.map((item) => (
+                <VideoQuotaBadge key={item.label} item={item} />
+              ))}
+              {videoQuotaSummary.promptMetric ? (
+                <VideoQuotaBadge item={videoQuotaSummary.promptMetric} />
+              ) : null}
+            </div>
+            <div
+              style={{
+                fontFamily: FONT,
+                fontSize: '12px',
+                lineHeight: '18px',
+                color: videoQuotaSummary.valid ? '#FFFFFF66' : '#F75F5F',
+              }}
+            >
+              {videoQuotaSummary.valid
+                ? ''
+                : videoQuotaSummary.reasons.join('；')}
+            </div>
+          </div>
         ) : null}
+        {videoAssetPool?.length ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {videoAssetPool.map((asset) => (
+              <VideoAssetChip
+                key={asset.assetId || asset.id}
+                item={asset}
+                videoCapabilities={videoCapabilities}
+                onRoleChange={onBindVideoAssetRole}
+                onInsertMention={insertMention}
+                onRemove={onRemoveVideoAsset}
+              />
+            ))}
+          </div>
+        ) : null}
+        <div
+          style={{
+            fontFamily: FONT,
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: '#FFFFFF80',
+          }}
+        >
+          {/* 当前已添加 {videoAssetPool?.length || 0} 个素材，已插入 {videoMentions?.length || 0} 个 `@` 引用。豆包最终会按素材进入模型的顺序重写为 `图片1 / 视频1 / 音频1`。 */}
+        </div>
       </div>
 
       <div
@@ -1312,7 +1759,11 @@ export function VideoPromptBar({
           <CreationTypeSelector activeTab={activeTab} onChange={onActiveTabChange} />
           <ProjectSelector projects={projects} selectedProjectId={selectedProjectId} setSelectedProjectId={setSelectedProjectId} allowUnlinked />
           <ModelSelector label="模型" options={videoModels} selectedValue={videoModel} onChange={setVideoModel} minWidth="172px" />
-          <VideoReferenceModeSelector value={videoReferenceMode} onChange={setVideoReferenceMode} />
+          <VideoReferenceModeSelector
+            value={videoReferenceMode}
+            onChange={setVideoReferenceMode}
+            options={videoReferenceModeOptions}
+          />
           <VideoSpecSelector
             videoRatio={videoRatio}
             setVideoRatio={setVideoRatio}
@@ -1320,6 +1771,9 @@ export function VideoPromptBar({
             setVideoResolution={setVideoResolution}
             videoDuration={videoDuration}
             setVideoDuration={setVideoDuration}
+            videoRatioOptions={videoRatioOptions}
+            videoResolutionOptions={videoResolutionOptions}
+            videoDurationOptions={videoDurationOptions}
           />
           <TogglePill label="声音" checked={videoWithAudio} onChange={setVideoWithAudio} />
         </div>

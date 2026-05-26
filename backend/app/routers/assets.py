@@ -1,7 +1,11 @@
+import mimetypes
+from pathlib import Path
 from typing import Literal
+from urllib.parse import quote, unquote, urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +17,11 @@ from app.models.subject import Subject
 from app.models.user import User
 from app.dependencies import get_current_user
 from app.schemas.asset import AssetCreate, AssetUpdate, AssetResponse
+from app.services.asset_recycle import (
+    apply_asset_visibility,
+    mark_asset_deleted,
+    restore_asset,
+)
 from app.services.media_references import delete_managed_upload_if_unreferenced
 from app.services.media_storage import (
     build_managed_storage_metadata,
@@ -21,6 +30,7 @@ from app.services.media_storage import (
     is_managed_upload_url,
     persist_if_external,
     persist_many_if_external,
+    resolve_upload_path,
 )
 from app.utils.url_security import validate_outbound_url
 
@@ -31,6 +41,46 @@ ASSET_IMPORT_SUBDIRS = {
     "audio": "assets/imported/audios",
     "document": "assets/imported/documents",
 }
+
+
+def _sanitize_download_name(value: str | None) -> str:
+    raw = (value or "").strip()
+    cleaned = "".join(ch if ch not in '<>:"/\\|?*' else "_" for ch in raw)
+    collapsed = " ".join(cleaned.split())
+    return collapsed[:80] or "asset"
+
+
+def _guess_download_extension(url: str | None, asset_type: str | None) -> str:
+    parsed = urlparse(url or "")
+    suffix = Path(unquote(parsed.path or url or "")).suffix.lower()
+    if suffix:
+        return suffix
+    return get_media_fallback_extension(asset_type)
+
+
+def _build_asset_download_filename(asset: Asset, url: str | None) -> str:
+    safe_name = _sanitize_download_name(asset.name)
+    if Path(safe_name).suffix:
+        return safe_name
+    return f"{safe_name}{_guess_download_extension(url, asset.asset_type)}"
+
+
+async def _read_media_bytes(url: str, *, label: str, timeout: float = 60.0) -> bytes:
+    if url.startswith("/uploads/"):
+        local_path = resolve_upload_path(url)
+        if not local_path.exists() or not local_path.is_file():
+            raise FileNotFoundError(f"本地文件不存在: {url}")
+        return local_path.read_bytes()
+
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"不支持的下载地址: {url}")
+    safe_url = validate_outbound_url(url, label=label)
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        response = await client.get(safe_url)
+        response.raise_for_status()
+        return response.content
 
 
 def _is_creation_scope_asset() -> object:
@@ -62,6 +112,8 @@ def _to_response(a: Asset) -> AssetResponse:
         metadata_json=a.metadata_json,
         description=a.description,
         reference_image_urls=a.reference_image_urls,
+        is_deleted=a.is_deleted,
+        deleted_at=a.deleted_at.isoformat() if a.deleted_at else None,
         created_at=a.created_at.isoformat(),
     )
 
@@ -175,10 +227,16 @@ async def list_assets(
     is_starred: bool | None = Query(None),
     is_primary: bool | None = Query(None),
     search: str | None = Query(None),
+    include_deleted: bool = Query(False),
+    deleted_only: bool = Query(False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(Asset).where(Asset.user_id == user.id)
+    query = apply_asset_visibility(
+        select(Asset).where(Asset.user_id == user.id),
+        include_deleted=include_deleted,
+        deleted_only=deleted_only,
+    )
 
     if project_id:
         query = query.where(Asset.project_id == UUID(project_id))
@@ -199,7 +257,10 @@ async def list_assets(
             or_(Asset.name.ilike(f"%{search}%"), Asset.prompt.ilike(f"%{search}%"))
         )
 
-    query = query.order_by(Asset.created_at.desc())
+    if deleted_only:
+        query = query.order_by(Asset.deleted_at.desc(), Asset.created_at.desc())
+    else:
+        query = query.order_by(Asset.created_at.desc())
     result = await db.execute(query)
     return [_to_response(a) for a in result.scalars().all()]
 
@@ -211,12 +272,68 @@ async def get_asset(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+        )
     )
     asset = result.scalar_one_or_none()
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
     return _to_response(asset)
+
+
+@router.get("/{asset_id}/download")
+async def download_asset(
+    asset_id: str,
+    prefer_origin: bool = Query(True),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id),
+            include_deleted=True,
+        )
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+
+    metadata = dict(asset.metadata_json or {})
+    origin_url = metadata.get("origin_url") if isinstance(metadata.get("origin_url"), str) else None
+    candidate_urls: list[tuple[str, str]] = []
+    if prefer_origin and origin_url:
+        candidate_urls.append((origin_url, "资产原始地址"))
+    if asset.file_url:
+        candidate_urls.append((asset.file_url, "资产文件地址"))
+    elif origin_url:
+        candidate_urls.append((origin_url, "资产原始地址"))
+
+    if not candidate_urls:
+        raise HTTPException(status_code=404, detail="资产暂无可下载文件")
+
+    download_url = candidate_urls[0][0]
+    content: bytes | None = None
+    for url, label in candidate_urls:
+        try:
+            content = await _read_media_bytes(url, label=label)
+            download_url = url
+            break
+        except FileNotFoundError:
+            continue
+        except (httpx.HTTPError, ValueError):
+            continue
+
+    if content is None:
+        raise HTTPException(status_code=502, detail="资产下载失败，请稍后重试")
+
+    filename = _build_asset_download_filename(asset, download_url)
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
 
 
 @router.post("", response_model=AssetResponse, status_code=201)
@@ -343,28 +460,17 @@ async def delete_asset(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+        )
     )
     asset = result.scalar_one_or_none()
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
 
-    urls_to_cleanup = {
-        url
-        for url in [asset.file_url, asset.thumbnail_url, *(asset.reference_image_urls or [])]
-        if is_managed_upload_url(url)
-    }
-
-    await db.delete(asset)
-    await db.flush()
-    for url in urls_to_cleanup:
-        await delete_managed_upload_if_unreferenced(
-            db,
-            url,
-            excluding_asset_id=asset.id,
-        )
+    mark_asset_deleted(asset)
     await db.commit()
-    return {"message": "已删除"}
+    return {"message": "已移入回收站"}
 
 
 class BatchDeleteRequest(BaseModel):
@@ -380,24 +486,63 @@ async def batch_delete_assets(
     deleted = 0
     for aid in req.asset_ids:
         result = await db.execute(
-            select(Asset).where(Asset.id == UUID(aid), Asset.user_id == user.id)
+            apply_asset_visibility(
+                select(Asset).where(Asset.id == UUID(aid), Asset.user_id == user.id)
+            )
         )
         asset = result.scalar_one_or_none()
-        if asset:
-            urls_to_cleanup = {
-                url
-                for url in [asset.file_url, asset.thumbnail_url, *(asset.reference_image_urls or [])]
-                if is_managed_upload_url(url)
-            }
-            await db.delete(asset)
-            await db.flush()
-            for url in urls_to_cleanup:
-                await delete_managed_upload_if_unreferenced(
-                    db,
-                    url,
-                    excluding_asset_id=asset.id,
-                )
+        if asset and mark_asset_deleted(asset):
             deleted += 1
 
     await db.commit()
-    return {"message": f"已删除 {deleted} 个资产"}
+    return {"message": f"已移入回收站 {deleted} 个资产"}
+
+
+class BatchRestoreRequest(BaseModel):
+    asset_ids: list[str]
+
+
+@router.post("/restore")
+async def batch_restore_assets(
+    req: BatchRestoreRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    restored = 0
+    for aid in req.asset_ids:
+        result = await db.execute(
+            apply_asset_visibility(
+                select(Asset).where(Asset.id == UUID(aid), Asset.user_id == user.id),
+                include_deleted=True,
+            )
+        )
+        asset = result.scalar_one_or_none()
+        if asset and restore_asset(asset):
+            restored += 1
+
+    await db.commit()
+    return {"message": f"已恢复 {restored} 个资产"}
+
+
+@router.post("/{asset_id}/restore", response_model=AssetResponse)
+async def restore_deleted_asset(
+    asset_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id),
+            include_deleted=True,
+        )
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+    if not asset.is_deleted:
+        raise HTTPException(status_code=400, detail="资产未被删除")
+
+    restore_asset(asset)
+    await db.commit()
+    await db.refresh(asset)
+    return _to_response(asset)

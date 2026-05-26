@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import BatchDownloadModal from '../components/BatchDownloadModal';
 import ShotViewerModal from '../components/ShotViewerModal';
@@ -7,6 +7,17 @@ import AssetPickerModal from '../components/AssetPickerModal';
 import { apiUploadFile, apiUploadVideo, apiGenerateImage, apiGenerateVideo, apiCreateShot, apiUpdateShot, apiDeleteShot, apiReorderShots, apiGetShots } from '../api/storyboard';
 import { apiGetModels } from '../api/subject';
 import { apiGetProjectAssets, apiGetCreativeAssets } from '../api/assets';
+import {
+  buildVideoCapabilityCorrectionMessage,
+  buildImageCapabilityCorrectionMessage,
+  getImageCapabilitySummary,
+  getImageModelCapabilities,
+  getVideoAttachmentQuotaSummary,
+  getVideoModelCapabilities,
+  resolveImageSelection,
+  resolveVideoSelection,
+  validateVideoInputsAgainstCapabilities,
+} from '../api/modelCapabilities';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -38,22 +49,126 @@ function getOptionValue(option) {
   return option || '';
 }
 
+function inferStoryboardVideoReferenceMode(mode, lastFrame) {
+  if (mode === 'first-last') {
+    return lastFrame ? 'video_ref' : 'first_frame';
+  }
+  return 'full';
+}
+
+function toStoryboardDurationOption(value) {
+  const normalized = String(value || '').trim().replace(/s$/i, '');
+  return normalized ? `${normalized}s` : '自动匹配';
+}
+
 function assetToMedia(asset) {
   if (!asset) return null;
 
   const raw = asset.raw || asset;
-  const type = raw.asset_type || asset.type || '';
+  const type = raw.asset_type || asset.assetType || asset.type || '';
   const url = asset.url || raw.file_url || raw.url || null;
   const thumbnailUrl = asset.thumbnailUrl || raw.thumbnail_url || null;
 
   return {
     id: raw.id || asset.id || url || '',
+    assetId: raw.asset_id || asset.assetId || raw.id || asset.id || url || '',
+    assetType: type,
     url,
     thumbnailUrl,
     name: raw.name || asset.name || '',
     type,
     category: raw.category || asset.category || '',
+    source: raw.import_source || asset.source || '',
     starred: Boolean(raw.is_starred ?? asset.starred),
+  };
+}
+
+function normalizeStoryboardMentionAsset(media, role = '') {
+  if (!media?.url) return null;
+  const assetType = media.assetType || media.type || '';
+  if (!['image', 'video', 'audio'].includes(assetType)) return null;
+  return {
+    id: media.assetId || media.id || media.url,
+    assetId: media.assetId || media.id || media.url,
+    assetType,
+    name: media.name || '',
+    url: media.url,
+    role: role || null,
+    source: media.source || '',
+  };
+}
+
+function dedupeStoryboardMentionAssets(items = []) {
+  const map = new Map();
+  items.filter(Boolean).forEach((item) => {
+    const key = item.assetId || item.id || item.url;
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, item);
+      return;
+    }
+    const current = map.get(key);
+    map.set(key, {
+      ...current,
+      ...item,
+      role: current.role || item.role || null,
+    });
+  });
+  return Array.from(map.values());
+}
+
+function VideoQuotaHintBadge({ item }) {
+  if (!item) return null;
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '4px 8px',
+        borderRadius: '999px',
+        backgroundColor: item.exceeded ? 'rgba(247,95,95,0.14)' : 'rgba(255,255,255,0.06)',
+        border: `1px solid ${item.exceeded ? 'rgba(247,95,95,0.24)' : 'rgba(255,255,255,0.08)'}`,
+      }}
+    >
+      <span style={{ fontSize: '11px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : 'rgba(255,255,255,0.68)', fontFamily: FONT }}>
+        {item.label}
+      </span>
+      <span style={{ fontSize: '11px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : '#FFFFFFCC', fontFamily: FONT }}>
+        {item.used}/{item.limit}
+      </span>
+      <span style={{ fontSize: '11px', lineHeight: '16px', color: item.exceeded ? '#F75F5F' : 'rgba(255,255,255,0.46)', fontFamily: FONT }}>
+        剩余 {item.remaining}
+      </span>
+    </div>
+  );
+}
+
+function getStoryboardVideoModeOptions(capabilities = {}) {
+  const referenceModes = Array.isArray(capabilities.referenceModes) ? capabilities.referenceModes : [];
+  const imageSlots = Number(capabilities.maxReferenceImages || 0);
+  const videoSlots = Number(capabilities.maxReferenceVideos || 0);
+  const audioSlots = Number(capabilities.maxReferenceAudios || 0);
+  const supportsFull = referenceModes.includes('full');
+  const supportsFirstLast = imageSlots > 0 && (referenceModes.includes('first_frame') || referenceModes.includes('video_ref') || referenceModes.includes('last_frame') || supportsFull);
+  const supportsMulti = supportsFull && imageSlots > 0;
+  const options = [];
+
+  if (supportsFull || (!supportsFirstLast && !supportsMulti)) {
+    options.push({ key: 'all', label: '全能参考' });
+  }
+  if (supportsFirstLast) {
+    options.push({ key: 'first-last', label: '首尾帧' });
+  }
+  if (supportsMulti) {
+    options.push({ key: 'multi', label: '多图参考' });
+  }
+
+  return {
+    options,
+    supportsImageInputs: imageSlots > 0,
+    supportsVideoInputs: Boolean(capabilities.supportsReferenceVideo) && videoSlots > 0,
+    supportsAudioInputs: Boolean(capabilities.supportsReferenceAudio) && audioSlots > 0,
   };
 }
 
@@ -442,6 +557,47 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
       setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : ''));
     });
   }, []);
+  const currentImageModel = useMemo(
+    () => modelOptions.find((item) => getOptionValue(item) === model) || null,
+    [modelOptions, model],
+  );
+  const imageSelection = useMemo(
+    () => resolveImageSelection(currentImageModel, {
+      ratio: '',
+      resolution,
+      count: '1',
+      referenceCount: 0,
+    }),
+    [currentImageModel, resolution],
+  );
+
+  function handleModelChange(nextModel) {
+    if (nextModel === model) return;
+    const nextModelOption = modelOptions.find((item) => getOptionValue(item) === nextModel);
+    if (!nextModelOption) {
+      setModel(nextModel);
+      return;
+    }
+    const resolved = resolveImageSelection(nextModelOption, {
+      ratio: '',
+      resolution,
+      count: '1',
+      referenceCount: 0,
+    });
+    if (resolved.changed) {
+      const confirmed = window.confirm(
+        buildImageCapabilityCorrectionMessage(
+          getOptionLabel(nextModelOption),
+          { ratio: '', resolution, count: '1' },
+          resolved,
+          resolved.reasons,
+        ),
+      );
+      if (!confirmed) return;
+      setResolution(resolved.nextResolution || '');
+    }
+    setModel(nextModel);
+  }
   const canConfirm = Boolean(model && resolution);
   return (
     <ModalOverlay onClose={onClose}>
@@ -461,8 +617,8 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
             <span style={{ fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.60)', fontFamily: FONT, flexShrink: 0 }}>待生成的分镜图数量</span>
             <span style={{ fontSize: '14px', lineHeight: '18px', color: '#FFFFFF', fontFamily: FONT, flexShrink: 0 }}>{shotCount}个</span>
           </div>
-          <ModalSelect label="选择模型" value={model} options={modelOptions} onChange={setModel} />
-          <ModalSelect label="分辨率" value={resolution} options={['1K', '2K', '4K']} onChange={setResolution} />
+          <ModalSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
+          <ModalSelect label="分辨率" value={resolution} options={imageSelection.allowedResolutions} onChange={setResolution} />
         </div>
         {/* 底部 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px' }}>
@@ -1056,8 +1212,8 @@ const MAX_PROMPT_LEN = 300;
 
 // ── DOM helpers for atomic mention editing ────────────────────────────────────
 
-function buildMentionPattern(allSubjects) {
-  const names = allSubjects.map((s) => s.name).filter(Boolean);
+function buildMentionPattern(allItems) {
+  const names = [...new Set(allItems.map((s) => s.name).filter(Boolean))].sort((a, b) => b.length - a.length);
   if (names.length === 0) return null;
   return new RegExp(
     `@(${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
@@ -1065,16 +1221,28 @@ function buildMentionPattern(allSubjects) {
   );
 }
 
-function parseSegments(text, allSubjects) {
-  const pattern = buildMentionPattern(allSubjects);
+function parseSegments(text, allItems, metaOverrides = {}) {
+  const pattern = buildMentionPattern(allItems);
   if (!pattern) return [{ kind: 'text', text }];
   const segments = [];
   let last = 0;
   let m;
   while ((m = pattern.exec(text)) !== null) {
     if (m.index > last) segments.push({ kind: 'text', text: text.slice(last, m.index) });
-    const subject = allSubjects.find((s) => s.name === m[1]);
-    segments.push({ kind: 'mention', name: m[1], type: subject?._type ?? 'char' });
+    const item = allItems.find((s) => s.name === m[1]);
+    const override = metaOverrides[m[1]] || {};
+    segments.push({
+      kind: 'mention',
+      name: m[1],
+      type: override.type ?? item?._type ?? 'char',
+      meta: {
+        assetId: override.assetId ?? item?.assetId ?? undefined,
+        assetType: override.assetType ?? item?.assetType ?? item?._type ?? undefined,
+        assetName: override.assetName ?? item?.assetName ?? item?.name ?? undefined,
+      },
+      start: m.index,
+      end: m.index + m[0].length,
+    });
     last = m.index + m[0].length;
   }
   if (last < text.length) segments.push({ kind: 'text', text: text.slice(last) });
@@ -1095,19 +1263,22 @@ function serializeEditor(el) {
   return out;
 }
 
-function rebuildEditorDOM(el, text, allSubjects, typeOverrides = {}) {
-  // typeOverrides: { [name]: type } 优先级最高，用于保留已知的正确类型
-  const segs = parseSegments(text, allSubjects);
+function rebuildEditorDOM(el, text, allItems, metaOverrides = {}) {
+  const segs = parseSegments(text, allItems, metaOverrides);
   el.innerHTML = '';
   for (const seg of segs) {
     if (seg.kind === 'text') {
       if (seg.text) el.appendChild(document.createTextNode(seg.text));
     } else {
-      const type = typeOverrides[seg.name] ?? seg.type;
+      const override = metaOverrides[seg.name] || {};
+      const type = override.type ?? seg.type;
       const color = SUBJECT_TYPE_COLOR[type] ?? '#E2E24B';
       const span = document.createElement('span');
       span.dataset.mention = seg.name;
       span.dataset.mentionType = type;
+      if (override.assetId ?? seg.meta?.assetId) span.dataset.mentionAssetId = override.assetId ?? seg.meta?.assetId;
+      if (override.assetType ?? seg.meta?.assetType) span.dataset.mentionAssetType = override.assetType ?? seg.meta?.assetType;
+      if (override.assetName ?? seg.meta?.assetName) span.dataset.mentionAssetName = override.assetName ?? seg.meta?.assetName;
       span.contentEditable = 'false';
       span.textContent = `@${seg.name}`;
       span.style.cssText = [
@@ -1192,7 +1363,7 @@ function setCaretOffset(el, targetOffset) {
   sel.addRange(range);
 }
 
-function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = [] }) {
+function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = [], assets = [], onAssetMentionsChange = undefined }) {
   const [focused, setFocused] = useState(false);
   const [hov, setHov] = useState(false);
   const [mentionQuery, setMentionQuery] = useState(null);
@@ -1200,26 +1371,42 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
   const wrapRef = useRef(null);
   const composingRef = useRef(false);
   const suppressSyncRef = useRef(false);
-  const allSubjectsRef = useRef([]);
-  const typeOverridesRef = useRef({});
+  const allMentionsRef = useRef([]);
+  const mentionMetaOverridesRef = useRef({});
 
   const borderColor = focused ? 'rgba(45,195,225,0.60)' : hov ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.08)';
   const outlineColor = focused ? 'rgba(45,195,225,0.12)' : '#00000080';
   const outlineWidth = focused ? '3px' : '1px';
 
-  const allSubjects = [
+  const assetMentions = assets
+    .map((item) => normalizeStoryboardMentionAsset(item))
+    .filter(Boolean)
+    .map((item) => ({
+      id: item.id,
+      name: item.name || '',
+      _type: item.assetType,
+      assetId: item.assetId,
+      assetType: item.assetType,
+      assetName: item.name || '',
+    }));
+  const allMentions = [
     ...chars.map((c) => ({ ...c, _type: 'char' })),
     ...scenes.map((s) => ({ ...s, _type: 'scene' })),
     ...props.map((p) => ({ ...p, _type: 'prop' })),
+    ...assetMentions,
   ];
-  allSubjectsRef.current = allSubjects;
+  allMentionsRef.current = allMentions;
 
-  // 从当前 DOM 读出已确认的 name→type 映射，防止重建时因同名条目顺序问题丢失正确类型
-  function readDOMTypes(el) {
+  function readDOMMentionMeta(el) {
     const map = {};
     for (const node of el.childNodes) {
       if (node.dataset?.mention && node.dataset?.mentionType) {
-        map[node.dataset.mention] = node.dataset.mentionType;
+        map[node.dataset.mention] = {
+          type: node.dataset.mentionType,
+          assetId: node.dataset.mentionAssetId || undefined,
+          assetType: node.dataset.mentionAssetType || undefined,
+          assetName: node.dataset.mentionAssetName || undefined,
+        };
       }
     }
     return map;
@@ -1228,13 +1415,28 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
   function syncToValue(el) {
     if (suppressSyncRef.current) { suppressSyncRef.current = false; return; }
     const caretOffset = getCaretOffset(el);
-    // 把当前 DOM 里已有的类型合并进持久化 ref，防止 rebuild 时丢失
-    const domTypes = readDOMTypes(el);
-    typeOverridesRef.current = { ...typeOverridesRef.current, ...domTypes };
+    const domMeta = readDOMMentionMeta(el);
+    mentionMetaOverridesRef.current = { ...mentionMetaOverridesRef.current, ...domMeta };
     const raw = serializeEditor(el);
     const clamped = raw.slice(0, MAX_PROMPT_LEN);
     onChange(clamped);
-    rebuildEditorDOM(el, clamped, allSubjects, typeOverridesRef.current);
+    const segments = parseSegments(clamped, allMentions, mentionMetaOverridesRef.current);
+    if (onAssetMentionsChange) {
+      onAssetMentionsChange(
+        segments
+          .filter((segment) => segment.kind === 'mention' && ['image', 'video', 'audio'].includes(segment.type))
+          .map((segment, index) => ({
+            mentionId: `${segment.meta?.assetId || segment.name}-${index}`,
+            assetId: segment.meta?.assetId || segment.name,
+            assetType: segment.meta?.assetType || segment.type,
+            assetName: segment.meta?.assetName || segment.name,
+            displayText: `@${segment.name}`,
+            start: segment.start,
+            end: segment.end,
+          }))
+      );
+    }
+    rebuildEditorDOM(el, clamped, allMentions, mentionMetaOverridesRef.current);
     setCaretOffset(el, caretOffset);
     const textBefore = clamped.slice(0, caretOffset);
     const atIdx = textBefore.lastIndexOf('@');
@@ -1249,8 +1451,26 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
   }
 
   useEffect(() => {
+    if (!onAssetMentionsChange) return;
+    const segments = parseSegments(value, allMentions, mentionMetaOverridesRef.current);
+    onAssetMentionsChange(
+      segments
+        .filter((segment) => segment.kind === 'mention' && ['image', 'video', 'audio'].includes(segment.type))
+        .map((segment, index) => ({
+          mentionId: `${segment.meta?.assetId || segment.name}-${index}`,
+          assetId: segment.meta?.assetId || segment.name,
+          assetType: segment.meta?.assetType || segment.type,
+          assetName: segment.meta?.assetName || segment.name,
+          displayText: `@${segment.name}`,
+          start: segment.start,
+          end: segment.end,
+        }))
+    );
+  }, [value, allMentions, onAssetMentionsChange]);
+
+  useEffect(() => {
     if (focused && editorRef.current) {
-      rebuildEditorDOM(editorRef.current, value, allSubjects, typeOverridesRef.current);
+      rebuildEditorDOM(editorRef.current, value, allMentions, mentionMetaOverridesRef.current);
       setCaretOffset(editorRef.current, value.length);
     }
   }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1307,7 +1527,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
             node.remove();
             const raw = serializeEditor(el);
             onChange(raw.slice(0, MAX_PROMPT_LEN));
-            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allSubjects);
+            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allMentionsRef.current, mentionMetaOverridesRef.current);
             setCaretOffset(el, Math.max(0, caretOffset));
             setMentionQuery(null);
             return;
@@ -1323,7 +1543,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
             node.remove();
             const raw = serializeEditor(el);
             onChange(raw.slice(0, MAX_PROMPT_LEN));
-            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allSubjects);
+            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allMentionsRef.current, mentionMetaOverridesRef.current);
             setCaretOffset(el, caretOffset);
             setMentionQuery(null);
             return;
@@ -1339,7 +1559,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
             range.deleteContents();
             const raw = serializeEditor(el);
             onChange(raw.slice(0, MAX_PROMPT_LEN));
-            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allSubjects);
+            rebuildEditorDOM(el, raw.slice(0, MAX_PROMPT_LEN), allMentionsRef.current, mentionMetaOverridesRef.current);
             setCaretOffset(el, Math.max(0, caretOffset));
             setMentionQuery(null);
             return;
@@ -1395,9 +1615,10 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
     if (el) syncToValue(el);
   }
 
-  function handleSelectMention(name, type) {
+  function handleSelectMention(item) {
     const el = editorRef.current;
     if (!el) return;
+    const name = item.name;
     const caretOffset = getCaretOffset(el);
     const textBefore = value.slice(0, caretOffset);
     const atIdx = textBefore.lastIndexOf('@');
@@ -1407,17 +1628,25 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
     onChange(newVal);
     setMentionQuery(null);
     suppressSyncRef.current = true;
-    // 读出已有类型映射，再把本次选中的类型合并进去
-    const typeOverrides = { ...readDOMTypes(el), [name]: type };
+    const mentionMeta = {
+      ...readDOMMentionMeta(el),
+      [name]: {
+        type: item._type,
+        assetId: item.assetId || undefined,
+        assetType: item.assetType || undefined,
+        assetName: item.assetName || item.name || undefined,
+      },
+    };
+    mentionMetaOverridesRef.current = mentionMeta;
     requestAnimationFrame(() => {
       if (!editorRef.current) return;
       suppressSyncRef.current = false;
-      rebuildEditorDOM(editorRef.current, newVal, allSubjectsRef.current, typeOverrides);
+      rebuildEditorDOM(editorRef.current, newVal, allMentionsRef.current, mentionMeta);
       setCaretOffset(editorRef.current, atIdx + name.length + 2);
     });
   }
 
-  const segments = parseSegments(value, allSubjects);
+  const segments = parseSegments(value, allMentions, mentionMetaOverridesRef.current);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch' }}>
@@ -1447,7 +1676,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
             onInput={handleInput}
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
-            data-placeholder="描述画面内容、风格、镜头… 输入 @ 引入角色/场景/道具"
+            data-placeholder="描述画面内容、风格、镜头… 输入 @ 引入角色、场景、道具或参考素材"
             style={{
               flex: 1, outline: 'none', background: 'transparent',
               fontSize: '14px', lineHeight: '21px', color: '#FFFFFF', caretColor: '#2DC3E1',
@@ -1468,7 +1697,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
               color: value ? '#FFFFFF' : 'rgba(255,255,255,0.30)',
             }}
           >
-            {value === '' ? '描述画面内容、风格、镜头… 输入 @ 引入角色/场景/道具' : segments.map((seg, i) =>
+            {value === '' ? '描述画面内容、风格、镜头… 输入 @ 引入角色、场景、道具或参考素材' : segments.map((seg, i) =>
               seg.kind === 'mention'
                 ? <SubjectTag key={i} name={seg.name} type={seg.type} />
                 : <span key={i}>{seg.text}</span>
@@ -1481,9 +1710,7 @@ function PanelPromptInput({ value, onChange, chars = [], scenes = [], props = []
       </div>
       {mentionQuery !== null && (
         <SubjectMentionDropdown
-          chars={chars}
-          scenes={scenes}
-          props={props}
+          items={allMentions}
           query={mentionQuery}
           onSelect={handleSelectMention}
           onClose={() => setMentionQuery(null)}
@@ -1549,17 +1776,94 @@ function GenerateImagePanel({
       setModel('');
     }
   }, [model, modelOptions]);
+  const currentImageModel = useMemo(
+    () => modelOptions.find((item) => getOptionValue(item) === model) || null,
+    [modelOptions, model],
+  );
+  const imageSelection = useMemo(
+    () => resolveImageSelection(currentImageModel, {
+      ratio: '',
+      resolution,
+      count: '1',
+      referenceCount: refImages.length,
+    }),
+    [currentImageModel, resolution, refImages.length],
+  );
+  const imageCapabilitySummary = useMemo(
+    () => getImageCapabilitySummary(currentImageModel, refImages.length, '1'),
+    [currentImageModel, refImages.length],
+  );
+  const maxAllowedReferenceImages = useMemo(() => {
+    const capabilities = getImageModelCapabilities(currentImageModel);
+    if (!capabilities.supportsReferenceImages) return 0;
+    const maxByTotal = capabilities.maxTotalImages === null
+      ? capabilities.maxReferenceImages
+      : Math.max(0, capabilities.maxTotalImages - 1);
+    return Math.max(0, Math.min(capabilities.maxReferenceImages, maxByTotal));
+  }, [currentImageModel]);
 
   function handleRefFileChange(e) {
     const files = Array.from(e.target.files);
     if (!files.length) return;
     const newItems = files.map((f) => ({ id: URL.createObjectURL(f), url: URL.createObjectURL(f), name: f.name }));
-    setRefImages((prev) => [...prev, ...newItems]);
+    appendReferenceImages(newItems);
     e.target.value = '';
   }
 
   function removeRefImage(id) {
     setRefImages((prev) => prev.filter((img) => img.id !== id));
+  }
+
+  function appendReferenceImages(nextItems = []) {
+    if (!nextItems.length) return;
+    if (currentImageModel) {
+      const capabilities = getImageModelCapabilities(currentImageModel);
+      if (!capabilities.supportsReferenceImages) {
+        window.alert('当前模型不支持参考图，请先切换模型后再添加。');
+        return;
+      }
+      const remaining = Math.max(0, maxAllowedReferenceImages - refImages.length);
+      if (!remaining) {
+        window.alert(imageCapabilitySummary.text || '当前模型的参考图数量已达到上限。');
+        return;
+      }
+      const accepted = nextItems.slice(0, remaining);
+      setRefImages((prev) => [...prev, ...accepted]);
+      if (accepted.length < nextItems.length) {
+        window.alert(`当前模型最多还能添加 ${remaining} 张参考图。`);
+      }
+      return;
+    }
+
+    setRefImages((prev) => [...prev, ...nextItems]);
+  }
+
+  function handleModelChange(nextModel) {
+    if (nextModel === model) return;
+    const nextModelOption = modelOptions.find((item) => getOptionValue(item) === nextModel);
+    if (!nextModelOption) {
+      setModel(nextModel);
+      return;
+    }
+    const resolved = resolveImageSelection(nextModelOption, {
+      ratio: '',
+      resolution,
+      count: '1',
+      referenceCount: refImages.length,
+    });
+    if (resolved.changed) {
+      const confirmed = window.confirm(
+        buildImageCapabilityCorrectionMessage(
+          getOptionLabel(nextModelOption),
+          { ratio: '', resolution, count: '1' },
+          resolved,
+          resolved.reasons,
+        ),
+      );
+      if (!confirmed) return;
+      setResolution(resolved.nextResolution || '');
+    }
+    setModel(nextModel);
   }
 
   async function handleGenerate() {
@@ -1616,7 +1920,7 @@ function GenerateImagePanel({
             </div>
 
             <PanelPromptInput value={prompt} onChange={setPrompt} chars={chars} scenes={scenes} props={props} />
-            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={setModel} />
+            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
 
             {/* 参考图 — 多张 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch' }}>
@@ -1657,16 +1961,20 @@ function GenerateImagePanel({
               onConfirm={(assets) => {
                 const pickedItems = (assets || []).map(assetToMedia).filter(Boolean);
                 if (pickedItems.length > 0) {
-                  setRefImages((prev) => {
-                    const existingIds = new Set(prev.map((item) => item.id));
-                    return [...prev, ...pickedItems.filter((item) => !existingIds.has(item.id))];
-                  });
+                  const existingIds = new Set(refImages.map((item) => item.id));
+                  appendReferenceImages(pickedItems.filter((item) => !existingIds.has(item.id)));
                 }
               }}
               {...assetPickerProps}
             />
 
-            <PanelSelect label="分辨率" value={resolution} options={['1K', '2K', '4K']} onChange={setResolution} />
+            {imageCapabilitySummary.text ? (
+              <div style={{ color: '#FFFFFF66', fontSize: '12px', lineHeight: '18px', fontFamily: FONT }}>
+                {imageCapabilitySummary.text}
+              </div>
+            ) : null}
+
+            <PanelSelect label="分辨率" value={resolution} options={imageSelection.allowedResolutions} onChange={setResolution} />
 
             {/* 生成按钮 */}
             <div style={{ flexShrink: 0 }}>
@@ -1763,28 +2071,177 @@ function GenerateVideoPanel({
   const [refAudio, setRefAudio] = useState(null);
   const [refFirstFrame, setRefFirstFrame] = useState(null);
   const [refLastFrame, setRefLastFrame] = useState(null);
+  const [assetMentions, setAssetMentions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [btnHov, setBtnHov] = useState(false);
   const [btnPressed, setBtnPressed] = useState(false);
   const [generatedVideos, setGeneratedVideos] = useState([]);
   const [viewerShot, setViewerShot] = useState(null);
-
+  const currentVideoModel = useMemo(
+    () => modelOptions.find((item) => getOptionValue(item) === model) || modelOptions[0] || null,
+    [model, modelOptions],
+  );
+  const currentVideoCapabilities = useMemo(
+    () => getVideoModelCapabilities(currentVideoModel),
+    [currentVideoModel],
+  );
+  const storyboardVideoModeConfig = useMemo(
+    () => getStoryboardVideoModeOptions(currentVideoCapabilities),
+    [currentVideoCapabilities],
+  );
+  const derivedReferenceMode = useMemo(
+    () => inferStoryboardVideoReferenceMode(mode, refLastFrame),
+    [mode, refLastFrame],
+  );
+  const videoSelection = useMemo(
+    () => resolveVideoSelection(currentVideoModel, {
+      resolution,
+      duration,
+      referenceMode: derivedReferenceMode,
+    }),
+    [currentVideoModel, resolution, duration, derivedReferenceMode],
+  );
+  const availableMentionAssets = useMemo(
+    () => dedupeStoryboardMentionAssets([
+      normalizeStoryboardMentionAsset(refSubject, 'reference_image'),
+      normalizeStoryboardMentionAsset(refImage, 'reference_image'),
+      normalizeStoryboardMentionAsset(refVideo, 'reference_video'),
+      normalizeStoryboardMentionAsset(refAudio, 'reference_audio'),
+      normalizeStoryboardMentionAsset(refFirstFrame, 'first_frame'),
+      normalizeStoryboardMentionAsset(refLastFrame, 'last_frame'),
+    ]),
+    [refSubject, refImage, refVideo, refAudio, refFirstFrame, refLastFrame],
+  );
+  const videoQuotaSummary = useMemo(
+    () => getVideoAttachmentQuotaSummary(currentVideoModel, {
+      prompt,
+      imageCount: availableMentionAssets.filter((item) => item.assetType === 'image').length,
+      videoCount: availableMentionAssets.filter((item) => item.assetType === 'video').length,
+      audioCount: availableMentionAssets.filter((item) => item.assetType === 'audio').length,
+      totalCount: availableMentionAssets.length,
+    }),
+    [currentVideoModel, prompt, availableMentionAssets],
+  );
   useEffect(() => {
+    if (!storyboardVideoModeConfig.options.length) return;
+    if (!storyboardVideoModeConfig.options.some((item) => item.key === mode)) {
+      setMode(storyboardVideoModeConfig.options[0].key);
+    }
+  }, [storyboardVideoModeConfig, mode]);
+  useEffect(() => {
+    if (!storyboardVideoModeConfig.supportsImageInputs) {
+      setRefSubject(null);
+      setRefImage(null);
+      setRefFirstFrame(null);
+      setRefLastFrame(null);
+    }
+    if (!storyboardVideoModeConfig.supportsVideoInputs) {
+      setRefVideo(null);
+    }
+    if (!storyboardVideoModeConfig.supportsAudioInputs) {
+      setRefAudio(null);
+    }
+  }, [
+    storyboardVideoModeConfig.supportsImageInputs,
+    storyboardVideoModeConfig.supportsVideoInputs,
+    storyboardVideoModeConfig.supportsAudioInputs,
+  ]);
+  useEffect(() => {
+    if (!modelOptions.length) {
+      if (model) setModel('');
+      return;
+    }
     if (!modelOptions.some((item) => getOptionValue(item) === model)) {
-      setModel('');
+      setModel(getOptionValue(modelOptions[0]) || '');
     }
   }, [model, modelOptions]);
 
+  useEffect(() => {
+    if (!currentVideoModel || !videoSelection.changed) return;
+    if (videoSelection.nextResolution && videoSelection.nextResolution !== resolution) {
+      setResolution(videoSelection.nextResolution);
+    }
+    if (videoSelection.nextDuration) {
+      const nextDuration = toStoryboardDurationOption(videoSelection.nextDuration);
+      if (nextDuration !== duration) {
+        setDuration(nextDuration);
+      }
+    }
+  }, [currentVideoModel, videoSelection, resolution, duration]);
+
+  function syncVideoSelection(selection) {
+    if (selection.nextResolution) {
+      setResolution(selection.nextResolution);
+    }
+    if (selection.nextDuration) {
+      setDuration(toStoryboardDurationOption(selection.nextDuration));
+    }
+  }
+
+  function handleModelChange(nextModel) {
+    if (!nextModel || nextModel === model) return;
+    const nextModelObject = modelOptions.find((item) => getOptionValue(item) === nextModel);
+    if (!nextModelObject) {
+      setModel(nextModel);
+      return;
+    }
+
+    const resolved = resolveVideoSelection(nextModelObject, {
+      resolution,
+      duration,
+      referenceMode: derivedReferenceMode,
+    });
+
+    if (resolved.changed) {
+      const confirmed = window.confirm(
+        buildVideoCapabilityCorrectionMessage(
+          getOptionLabel(nextModelObject),
+          {
+            resolution,
+            duration: String(duration || '').trim().replace(/s$/i, ''),
+            referenceMode: derivedReferenceMode,
+          },
+          resolved,
+          resolved.reasons,
+        ),
+      );
+      if (!confirmed) return;
+    }
+
+    setModel(nextModel);
+    syncVideoSelection(resolved);
+  }
+
   async function handleGenerate() {
-    if (loading || !model || !resolution) return;
+    if (loading || !model || !(videoSelection.nextResolution || resolution)) return;
+    const attachments = availableMentionAssets.map((item) => ({
+      assetId: item.assetId || item.id || item.url,
+      assetType: item.assetType,
+      assetName: item.name,
+      url: item.url,
+      role: item.role || undefined,
+      source: item.source || undefined,
+    }));
+    const capabilityValidation = validateVideoInputsAgainstCapabilities(currentVideoModel, {
+      prompt,
+      imageCount: attachments.filter((item) => item.assetType === 'image').length,
+      videoCount: attachments.filter((item) => item.assetType === 'video').length,
+      audioCount: attachments.filter((item) => item.assetType === 'audio').length,
+      totalCount: attachments.length,
+    });
+    if (!capabilityValidation.valid) {
+      window.alert(capabilityValidation.reasons.join('；') || '当前模型不支持所选参考素材组合');
+      return;
+    }
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     setGeneratedVideos((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
     const result = await onGenerate?.({
       mode,
       model,
-      resolution,
-      duration,
+      referenceMode: derivedReferenceMode,
+      resolution: videoSelection.nextResolution || resolution,
+      duration: toStoryboardDurationOption(videoSelection.nextDuration || duration),
       sound,
       prompt,
       firstFrame: refFirstFrame,
@@ -1793,6 +2250,13 @@ function GenerateVideoPanel({
       referenceAudio: refAudio,
       referenceImage: refImage,
       referenceSubject: refSubject,
+      mentions: assetMentions,
+      attachments,
+      referenceImageAssetIds: attachments
+        .filter((item) => item.assetType === 'image' && !['first_frame', 'last_frame'].includes(item.role || ''))
+        .map((item) => item.assetId)
+        .filter(Boolean),
+      mentionedSubjects: [],
     });
     setGeneratedVideos((prev) =>
       prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null } : item)
@@ -1800,7 +2264,7 @@ function GenerateVideoPanel({
     setLoading(false);
   }
 
-  const canGenerate = Boolean(model && resolution) && !loading;
+  const canGenerate = Boolean(model && (videoSelection.nextResolution || resolution)) && !loading;
   const btnBg = !canGenerate ? '#FFFFFF14' : loading ? 'rgba(45,195,225,0.60)' : btnPressed ? '#28b0cc' : btnHov ? '#32cde8' : '#2DC3E1';
 
   return createPortal(
@@ -1840,13 +2304,71 @@ function GenerateVideoPanel({
               <span style={{ fontSize: '14px', lineHeight: '20px', color: '#FFFFFF', fontFamily: FONT, flexShrink: 0 }}>{String(shot?.number ?? 1).padStart(2, '0')}</span>
             </div>
 
-            <PanelPromptInput value={prompt} onChange={setPrompt} chars={chars} scenes={scenes} props={props} />
+            <PanelPromptInput
+              value={prompt}
+              onChange={setPrompt}
+              chars={chars}
+              scenes={scenes}
+              props={props}
+              assets={availableMentionAssets}
+              onAssetMentionsChange={setAssetMentions}
+            />
+            {availableMentionAssets.length ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={{ fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.40)', fontFamily: FONT }}>
+                  当前可 @ 的参考素材
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {availableMentionAssets.map((item) => (
+                    <div
+                      key={item.assetId || item.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '4px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: 'rgba(255,255,255,0.06)',
+                        border: '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      <span style={{ fontSize: '11px', lineHeight: '16px', color: SUBJECT_TYPE_COLOR[item.assetType] || '#FFFFFF99', fontFamily: FONT }}>
+                        {SUBJECT_TYPE_LABEL[item.assetType] || item.assetType}
+                      </span>
+                      <span style={{ fontSize: '12px', lineHeight: '16px', color: '#FFFFFFCC', fontFamily: FONT }}>
+                        @{item.name || '未命名素材'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {videoQuotaSummary?.metrics?.length || videoQuotaSummary?.promptMetric ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <span style={{ fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.40)', fontFamily: FONT }}>
+                  当前模型实时额度
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {videoQuotaSummary.metrics?.map((item) => (
+                    <VideoQuotaHintBadge key={item.label} item={item} />
+                  ))}
+                  {videoQuotaSummary.promptMetric ? (
+                    <VideoQuotaHintBadge item={videoQuotaSummary.promptMetric} />
+                  ) : null}
+                </div>
+                <span style={{ fontSize: '12px', lineHeight: '18px', color: videoQuotaSummary.valid ? 'rgba(255,255,255,0.46)' : '#F75F5F', fontFamily: FONT }}>
+                  {videoQuotaSummary.valid
+                    ? '当前模型额度正常，超限时会在提交前自动拦截。'
+                    : videoQuotaSummary.reasons.join('；')}
+                </span>
+              </div>
+            ) : null}
 
             {/* 模式 radio 单选器 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <span style={{ fontSize: '14px', lineHeight: '18px', color: 'rgba(255,255,255,0.60)', fontFamily: FONT }}>生成方式</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
-              {[{ key: 'all', label: '全能参考' }, { key: 'first-last', label: '首尾帧' }, { key: 'multi', label: '多图参考' }].map(({ key, label }) => (
+              {storyboardVideoModeConfig.options.map(({ key, label }) => (
                 <div key={key} onClick={() => setMode(key)} style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
                   <div style={{
                     width: '16px', height: '16px', borderRadius: '50%', flexShrink: 0,
@@ -1864,15 +2386,28 @@ function GenerateVideoPanel({
             </div>
             </div>
 
-            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={setModel} />
+            <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
 
             {/* 全能参考字段 */}
             {mode === 'all' && (
               <>
-                <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} assetPickerProps={assetPickerProps} />
-                <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} assetPickerProps={assetPickerProps} />
-                <PanelUploadSlot label="参考视频" accept="video/*" media={refVideo} onUpload={setRefVideo} onRemove={() => setRefVideo(null)} assetPickerProps={assetPickerProps} />
-                <PanelUploadSlot label="参考音频" accept="audio/*" media={refAudio} onUpload={setRefAudio} onRemove={() => setRefAudio(null)} assetPickerProps={assetPickerProps} />
+                {storyboardVideoModeConfig.supportsImageInputs ? (
+                  <>
+                    <PanelUploadSlot label="参考主体" accept="image/*" media={refSubject} onUpload={setRefSubject} onRemove={() => setRefSubject(null)} assetPickerProps={assetPickerProps} />
+                    <PanelUploadSlot label="参考图" accept="image/*" media={refImage} onUpload={setRefImage} onRemove={() => setRefImage(null)} assetPickerProps={assetPickerProps} />
+                  </>
+                ) : null}
+                {storyboardVideoModeConfig.supportsVideoInputs ? (
+                  <PanelUploadSlot label="参考视频" accept="video/*" media={refVideo} onUpload={setRefVideo} onRemove={() => setRefVideo(null)} assetPickerProps={assetPickerProps} />
+                ) : null}
+                {storyboardVideoModeConfig.supportsAudioInputs ? (
+                  <PanelUploadSlot label="参考音频" accept="audio/*" media={refAudio} onUpload={setRefAudio} onRemove={() => setRefAudio(null)} assetPickerProps={assetPickerProps} />
+                ) : null}
+                {!storyboardVideoModeConfig.supportsImageInputs && !storyboardVideoModeConfig.supportsVideoInputs && !storyboardVideoModeConfig.supportsAudioInputs ? (
+                  <div style={{ fontSize: '12px', lineHeight: '18px', color: 'rgba(255,255,255,0.42)', fontFamily: FONT }}>
+                    当前模型不支持额外参考素材，可直接使用提示词生成视频。
+                  </div>
+                ) : null}
               </>
             )}
 
@@ -1910,8 +2445,18 @@ function GenerateVideoPanel({
               </>
             )}
 
-            <PanelSelect label="时长" value={duration} options={['自动匹配', '1s', '2s', '3s', '5s', '8s', '10s']} onChange={setDuration} />
-            <PanelSelect label="分辨率" value={resolution} options={['720P', '1080P', '4K']} onChange={setResolution} />
+            <PanelSelect
+              label="时长"
+              value={videoSelection.nextDuration ? toStoryboardDurationOption(videoSelection.nextDuration) : duration}
+              options={videoSelection.allowedDurations.map(toStoryboardDurationOption)}
+              onChange={setDuration}
+            />
+            <PanelSelect
+              label="分辨率"
+              value={videoSelection.nextResolution || resolution}
+              options={videoSelection.allowedResolutions}
+              onChange={setResolution}
+            />
 
             {/* 音效 toggle */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
@@ -1922,10 +2467,10 @@ function GenerateVideoPanel({
             {/* 生成按钮 */}
             <div style={{ flexShrink: 0 }}>
               <div
-                onClick={canGenerateVideo ? handleGenerate : undefined}
-                onMouseEnter={() => canGenerateVideo && setBtnHov(true)}
+                onClick={canGenerate ? handleGenerate : undefined}
+                onMouseEnter={() => canGenerate && setBtnHov(true)}
                 onMouseLeave={() => { setBtnHov(false); setBtnPressed(false); }}
-                onMouseDown={() => canGenerateVideo && setBtnPressed(true)}
+                onMouseDown={() => canGenerate && setBtnPressed(true)}
                 onMouseUp={() => setBtnPressed(false)}
                 style={{
                   display: 'inline-flex', alignItems: 'center', height: '36px', borderRadius: '8px', paddingInline: '16px', gap: '4px',
@@ -1933,8 +2478,8 @@ function GenerateVideoPanel({
                   backgroundImage: 'linear-gradient(in oklab 107.5deg, oklab(84.6% -0.114 0.031 / 30%) 8.14%, oklab(84.6% -0.114 0.031 / 0%) 54.48%)',
                   backgroundOrigin: 'border-box',
                   border: '1px solid #FFFFFF33', outline: '1px solid #00000080',
-                  cursor: canGenerateVideo ? 'pointer' : 'not-allowed',
-                  opacity: canGenerateVideo ? 1 : 0.55,
+                  cursor: canGenerate ? 'pointer' : 'not-allowed',
+                  opacity: canGenerate ? 1 : 0.55,
                   transition: 'background-color 0.10s',
                   flexShrink: 0,
                 }}
@@ -2481,18 +3026,14 @@ function CharMentionDropdown({ chars, query, onSelect, onClose, triggerRef }) {
 
 // ─── 主体 @ 下拉（角色/场景/道具，用于提示词输入框）─────────────────────────────
 
-const SUBJECT_TYPE_LABEL = { char: '角色', scene: '场景', prop: '道具' };
-const SUBJECT_TYPE_COLOR = { char: '#E2E24B', scene: '#4BE2C3', prop: '#4B9EE2' };
+const SUBJECT_TYPE_LABEL = { char: '角色', scene: '场景', prop: '道具', image: '图片', video: '视频', audio: '音频' };
+const SUBJECT_TYPE_COLOR = { char: '#E2E24B', scene: '#4BE2C3', prop: '#4B9EE2', image: '#E28B4B', video: '#A64BE2', audio: '#4BE28E' };
 
-function SubjectMentionDropdown({ chars, scenes, props, query, onSelect, onClose, triggerRef }) {
+function SubjectMentionDropdown({ items = [], query, onSelect, onClose, triggerRef }) {
   const ref = useRef(null);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 0, visibility: 'hidden' });
 
-  const allItems = [
-    ...chars.map((c) => ({ ...c, _type: 'char' })),
-    ...scenes.map((s) => ({ ...s, _type: 'scene' })),
-    ...props.map((p) => ({ ...p, _type: 'prop' })),
-  ].filter((item) => item.name.includes(query));
+  const allItems = items.filter((item) => item.name?.includes(query));
 
   useEffect(() => {
     if (!triggerRef?.current || !ref.current) return;
@@ -2540,7 +3081,7 @@ function SubjectMentionDropdown({ chars, scenes, props, query, onSelect, onClose
       {allItems.map((item) => (
         <div
           key={`${item._type}-${item.id}`}
-          onMouseDown={(e) => { e.preventDefault(); onSelect(item.name); }}
+          onMouseDown={(e) => { e.preventDefault(); onSelect(item); }}
           style={{
             padding: '7px 12px',
             borderRadius: '6px',
@@ -3304,7 +3845,7 @@ function AddSlotDropdown({ anchorRef, onUpload, onAssetPicker, onClose }) {
   );
 }
 
-function MainRefCol({ refs, onChange, chars }) {
+function MainRefCol({ refs, onChange, chars, assetPickerProps = {} }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
@@ -3333,9 +3874,11 @@ function MainRefCol({ refs, onChange, chars }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '92px', flexShrink: 0 }}>
       <input ref={fileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileSelect} />
       <AssetPickerModal
+        accept="image"
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
         onConfirm={handleAssetConfirm}
+        {...assetPickerProps}
       />
       {dropdownOpen && (
         <AddSlotDropdown
@@ -3451,6 +3994,7 @@ function MainRefCol({ refs, onChange, chars }) {
         <MainRefModal
           refs={refs}
           onChange={onChange}
+          assetPickerProps={assetPickerProps}
           onClose={() => setModalOpen(false)}
         />
       )}
@@ -3460,7 +4004,7 @@ function MainRefCol({ refs, onChange, chars }) {
 
 // ─── 主体参考弹窗 ─────────────────────────────────────────────────────────────
 
-function MainRefModal({ refs, onChange, onClose }) {
+function MainRefModal({ refs, onChange, onClose, assetPickerProps = {} }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
 
@@ -3480,6 +4024,7 @@ function MainRefModal({ refs, onChange, onClose }) {
         open={assetPickerOpen}
         onClose={() => setAssetPickerOpen(false)}
         onConfirm={handleAssetConfirm}
+        {...assetPickerProps}
       />
       <div
         style={{
@@ -4107,7 +4652,7 @@ function NarrationColWrapper({ shot, onChange, chars, globalVoiceParams, onSaveG
 
 // ─── 主体参考列容器 ───────────────────────────────────────────────────────────
 
-function MainRefColWrapper({ shot, onChange, chars }) {
+function MainRefColWrapper({ shot, onChange, chars, assetPickerProps = {} }) {
   return (
     <div style={{
       display: 'flex',
@@ -4125,6 +4670,7 @@ function MainRefColWrapper({ shot, onChange, chars }) {
         refs={shot.mainRefs}
         onChange={(refs) => onChange({ ...shot, mainRefs: refs })}
         chars={chars}
+        assetPickerProps={assetPickerProps}
       />
     </div>
   );
@@ -4191,6 +4737,7 @@ function ShotRow({
   globalVoiceParams,
   onSaveGlobalVoice,
   onFinalizeChange,
+  assetPickerProps = {},
 }) {
   const [hovered, setHovered] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -4242,7 +4789,7 @@ function ShotRow({
           onChange={(v) => onChange({ ...shot, ambientSound: v })}
         />
         <NarrationColWrapper shot={shot} onChange={onChange} chars={chars} globalVoiceParams={globalVoiceParams} onSaveGlobalVoice={onSaveGlobalVoice} />
-        <MainRefColWrapper shot={shot} onChange={onChange} chars={chars} />
+        <MainRefColWrapper shot={shot} onChange={onChange} chars={chars} assetPickerProps={assetPickerProps} />
         <MediaColWrapper
           label="分镜图"
           media={shot.storyboardImage}
@@ -4702,6 +5249,7 @@ export default function StoryboardPage({
             globalVoiceParams={globalVoiceParams}
             onSaveGlobalVoice={(role, params) => setGlobalVoiceParams((prev) => ({ ...prev, [role]: params }))}
             onFinalizeChange={(updatedShot) => updateShot(shot.id, { ...updatedShot, __skipRemoteUpdate: true })}
+            assetPickerProps={assetPickerProps}
           />
         ))}
         {/* bottom sentinel — drop zone for placing after the last card */}

@@ -54,6 +54,10 @@ def _build_video_capability(
     supported_durations: list[str] | None = None,
     reference_modes: list[str] | None = None,
     max_reference_images: int = 0,
+    max_reference_videos: int = 0,
+    max_reference_audios: int = 0,
+    max_total_attachments: int | None = None,
+    prompt_max_chars: int | None = None,
     supports_reference_video: bool = False,
     supports_reference_audio: bool = False,
     supports_generate_audio_toggle: bool = False,
@@ -69,6 +73,10 @@ def _build_video_capability(
         "supported_durations": supported_durations or [],
         "reference_modes": reference_modes or ["full"],
         "max_reference_images": max_reference_images,
+        "max_reference_videos": max_reference_videos,
+        "max_reference_audios": max_reference_audios,
+        "max_total_attachments": max_total_attachments,
+        "prompt_max_chars": prompt_max_chars,
         "supports_reference_video": supports_reference_video,
         "supports_reference_audio": supports_reference_audio,
         "supports_generate_audio_toggle": supports_generate_audio_toggle,
@@ -297,6 +305,47 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
     ),
 }
 
+SEEDANCE_2_SUPPORTED_RATIOS = COMMON_VIDEO_RATIOS + ["adaptive"]
+SEEDANCE_2_SUPPORTED_DURATIONS = [str(value) for value in range(4, 16)]
+SEEDANCE_2_REFERENCE_MODES = ["full", "video_ref", "first_frame", "last_frame"]
+SEEDANCE_2_NOTES = (
+    "依据《Doubao Seedance 2.0 系列教程》；"
+    "full 对应官网式多模态可选参考，首帧、尾帧、参考视频、参考音频都可按需提供；"
+    "当前产品侧已接入图片/视频/音频参考与有声视频开关"
+)
+SEEDANCE_2_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=SEEDANCE_2_SUPPORTED_RATIOS,
+    supported_resolutions=["480P", "720P", "1080P"],
+    supported_durations=SEEDANCE_2_SUPPORTED_DURATIONS,
+    reference_modes=SEEDANCE_2_REFERENCE_MODES,
+    max_reference_images=9,
+    max_reference_videos=3,
+    max_reference_audios=3,
+    max_total_attachments=12,
+    prompt_max_chars=2000,
+    supports_reference_video=True,
+    supports_reference_audio=True,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    notes=SEEDANCE_2_NOTES,
+)
+SEEDANCE_2_FAST_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=SEEDANCE_2_SUPPORTED_RATIOS,
+    supported_resolutions=["480P", "720P"],
+    supported_durations=SEEDANCE_2_SUPPORTED_DURATIONS,
+    reference_modes=SEEDANCE_2_REFERENCE_MODES,
+    max_reference_images=9,
+    max_reference_videos=3,
+    max_reference_audios=3,
+    max_total_attachments=12,
+    prompt_max_chars=2000,
+    supports_reference_video=True,
+    supports_reference_audio=True,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    notes=SEEDANCE_2_NOTES,
+)
+
 VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
     "video-viduq3-pro": _build_video_capability(
         supported_aspect_ratios=[],
@@ -304,22 +353,18 @@ VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supported_durations=[str(value) for value in range(1, 17)],
         reference_modes=["first_frame", "video_ref"],
         max_reference_images=2,
+        max_total_attachments=2,
+        prompt_max_chars=2500,
         supports_watermark_toggle=True,
         requires_first_frame=True,
-        notes="依据阿里云百炼 Vidu 图生/首尾帧 API 文档；Q3 支持 1-16 秒",
+        notes="依据阿里云百炼 Vidu 图生/首尾帧 API 文档；当前接入链路仅覆盖单首帧与首尾帧模式",
     ),
-    "doubao-seedance-2.0": _build_video_capability(
-        supported_aspect_ratios=COMMON_VIDEO_RATIOS,
-        supported_resolutions=[],
-        supported_durations=[str(value) for value in range(2, 13)],
-        reference_modes=["full", "video_ref", "first_frame", "last_frame"],
-        max_reference_images=2,
-        supports_reference_video=True,
-        supports_reference_audio=True,
-        supports_generate_audio_toggle=True,
-        supports_watermark_toggle=True,
-        notes="依据火山方舟创建视频生成任务 API 文档",
-    ),
+    "doubao-seedance-2.0": SEEDANCE_2_CAPABILITIES,
+    "doubao-seedance-2.0-fast-v1": SEEDANCE_2_FAST_CAPABILITIES,
+    "doubao-seedance-2.0": SEEDANCE_2_CAPABILITIES,
+    "doubao-seedance-2.0-fast": SEEDANCE_2_FAST_CAPABILITIES,
+    "doubao-seedance-2.0-260128": SEEDANCE_2_CAPABILITIES,
+    "doubao-seedance-2.0-fast-260128": SEEDANCE_2_FAST_CAPABILITIES,
     "happyhorse-1.0-t2v": _build_video_capability(
         supported_aspect_ratios=["16:9", "9:16", "1:1", "4:3", "3:4"],
         supported_resolutions=["720P", "1080P"],
@@ -334,8 +379,9 @@ VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supported_durations=[str(value) for value in range(3, 16)],
         reference_modes=["full"],
         max_reference_images=0,
+        prompt_max_chars=2500,
         supports_generate_audio_toggle=True,
-        notes="依据阿里云百炼可灵视频生成 API 文档",
+        notes="依据阿里云百炼可灵视频生成 API 文档；当前接入链路为文生视频，不承接额外参考素材",
     ),
     "video-kling-v3-omni": _build_video_capability(
         supported_aspect_ratios=COMMON_VIDEO_RATIOS,
@@ -343,9 +389,12 @@ VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supported_durations=[str(value) for value in range(3, 16)],
         reference_modes=["video_ref"],
         max_reference_images=0,
+        max_reference_videos=1,
+        max_total_attachments=1,
+        prompt_max_chars=2500,
         supports_reference_video=True,
         requires_reference_video=True,
-        notes="依据阿里云百炼可灵视频生成 API 文档；参考视频场景官方时长上限为 10 秒",
+        notes="依据阿里云百炼可灵视频生成 API 文档；当前接入链路要求 1 段参考视频，官方时长上限为 10 秒",
     ),
 }
 
@@ -375,6 +424,63 @@ DEFAULT_VIDEO_CAPABILITIES = _build_video_capability(
 )
 
 
+def _normalize_video_attachment_type(value: Any) -> str | None:
+    normalized = str(value or "").strip().lower()
+    if normalized in {"image", "video", "audio"}:
+        return normalized
+    return None
+
+
+def _collect_video_reference_counts(
+    *,
+    attachments: list[dict[str, Any]] | None = None,
+    first_frame_url: str | None = None,
+    last_frame_url: str | None = None,
+    reference_video_url: str | None = None,
+    reference_audio_url: str | None = None,
+    first_frame_asset_id: str | None = None,
+    last_frame_asset_id: str | None = None,
+    reference_video_asset_id: str | None = None,
+    reference_audio_asset_id: str | None = None,
+    reference_image_asset_ids: list[str] | None = None,
+) -> dict[str, int]:
+    counts = {"image": 0, "video": 0, "audio": 0, "total": 0}
+    seen: set[tuple[str, str]] = set()
+
+    def _push(media_type: str | None, *, asset_id: Any = None, url: Any = None) -> None:
+        if media_type not in counts:
+            return
+        asset_key = str(asset_id or "").strip()
+        url_key = str(url or "").strip()
+        unique_value = asset_key or url_key
+        if not unique_value:
+            return
+        dedupe_key = (media_type, unique_value)
+        if dedupe_key in seen:
+            return
+        seen.add(dedupe_key)
+        counts[media_type] += 1
+        counts["total"] += 1
+
+    for item in attachments or []:
+        media_type = _normalize_video_attachment_type(item.get("asset_type") or item.get("assetType"))
+        _push(
+            media_type,
+            asset_id=item.get("asset_id") or item.get("assetId"),
+            url=item.get("url"),
+        )
+
+    _push("image", asset_id=first_frame_asset_id, url=first_frame_url)
+    _push("image", asset_id=last_frame_asset_id, url=last_frame_url)
+    _push("video", asset_id=reference_video_asset_id, url=reference_video_url)
+    _push("audio", asset_id=reference_audio_asset_id, url=reference_audio_url)
+
+    for asset_id in reference_image_asset_ids or []:
+        _push("image", asset_id=asset_id)
+
+    return counts
+
+
 def normalize_model_id(model_id: str | None) -> str:
     return (model_id or "").strip().lower()
 
@@ -396,6 +502,8 @@ def infer_video_reference_mode(
     reference_video_url: str | None = None,
     fallback_to_full_on_unsupported_first_frame: bool = False,
 ) -> str:
+    # `full` 是默认兜底的多模态可选参考模式；仅当调用方明显提供了
+    # 首尾帧或参考视频时，才推断到更具体的约束型模式。
     capabilities = get_model_capabilities(model_id, "video")
     reference_modes = set(capabilities.get("reference_modes") or ["full"])
 
@@ -622,6 +730,7 @@ def validate_image_request(
 def validate_video_request(
     *,
     model: str,
+    prompt: str | None = None,
     ratio: str | None,
     resolution: str | None,
     duration: float | int | str | None,
@@ -630,6 +739,12 @@ def validate_video_request(
     last_frame_url: str | None = None,
     reference_video_url: str | None = None,
     reference_audio_url: str | None = None,
+    attachments: list[dict[str, Any]] | None = None,
+    first_frame_asset_id: str | None = None,
+    last_frame_asset_id: str | None = None,
+    reference_video_asset_id: str | None = None,
+    reference_audio_asset_id: str | None = None,
+    reference_image_asset_ids: list[str] | None = None,
     generate_audio: bool | None = None,
     watermark: bool | None = None,
 ) -> dict[str, Any]:
@@ -651,10 +766,16 @@ def validate_video_request(
     if duration_value and duration_value != "auto" and supported_durations and duration_value not in supported_durations:
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持 {duration_value} 秒")
 
+    prompt_max_chars = capabilities.get("prompt_max_chars")
+    normalized_prompt = str(prompt or "")
+    if prompt_max_chars is not None and len(normalized_prompt) > int(prompt_max_chars):
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的提示词最多支持 {prompt_max_chars} 个字符")
+
     reference_modes = capabilities.get("reference_modes") or ["full"]
     if mode not in reference_modes:
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持 {mode} 参考模式")
 
+    # 只有模型能力显式要求首帧时，才做首帧必填校验；`full` 本身不强制依赖首帧/尾帧。
     if capabilities.get("requires_first_frame") and not (first_frame_url or (mode == "video_ref" and last_frame_url)):
         raise HTTPException(status_code=400, detail=f"模型 {model} 需要首帧参考图")
 
@@ -680,6 +801,38 @@ def validate_video_request(
     if watermark is False and not capabilities.get("supports_watermark_toggle", False):
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持自定义水印开关")
 
+    reference_counts = _collect_video_reference_counts(
+        attachments=attachments,
+        first_frame_url=first_frame_url,
+        last_frame_url=last_frame_url,
+        reference_video_url=reference_video_url,
+        reference_audio_url=reference_audio_url,
+        first_frame_asset_id=first_frame_asset_id,
+        last_frame_asset_id=last_frame_asset_id,
+        reference_video_asset_id=reference_video_asset_id,
+        reference_audio_asset_id=reference_audio_asset_id,
+        reference_image_asset_ids=reference_image_asset_ids,
+    )
+    max_reference_images = int(capabilities.get("max_reference_images") or 0)
+    max_reference_videos = int(capabilities.get("max_reference_videos") or 0)
+    max_reference_audios = int(capabilities.get("max_reference_audios") or 0)
+    max_total_attachments = capabilities.get("max_total_attachments")
+
+    if reference_counts["image"] > max_reference_images:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 最多支持 {max_reference_images} 个图片参考素材")
+
+    if reference_counts["video"] > max_reference_videos:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 最多支持 {max_reference_videos} 个视频参考素材")
+
+    if reference_counts["audio"] > max_reference_audios:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 最多支持 {max_reference_audios} 个音频参考素材")
+
+    if max_total_attachments is not None and reference_counts["total"] > int(max_total_attachments):
+        raise HTTPException(
+            status_code=400,
+            detail=f"模型 {model} 的参考素材总数不能超过 {max_total_attachments}",
+        )
+
     return {
         "model": model,
         "capabilities": capabilities,
@@ -687,4 +840,5 @@ def validate_video_request(
         "resolution": normalized_resolution,
         "duration": duration_value,
         "reference_mode": mode,
+        "reference_counts": reference_counts,
     }

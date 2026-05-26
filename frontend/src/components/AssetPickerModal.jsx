@@ -132,6 +132,8 @@ export default function AssetPickerModal({
   projects = [],
   projectAssetsMap = {},
   creativeAssets = {},
+  defaultProjectId = null,
+  onProjectChange,
 }) {
   const projectSubTabsAvail = accept === 'video' ? PROJECT_SUB_TABS_VIDEO : accept === 'image' ? PROJECT_SUB_TABS_IMAGE : accept === 'audio' ? PROJECT_SUB_TABS_AUDIO : PROJECT_SUB_TABS_ALL;
   const creativeSubTabsAvail = accept === 'video' ? CREATIVE_SUB_TABS_VIDEO : accept === 'image' ? CREATIVE_SUB_TABS_IMAGE : accept === 'audio' ? CREATIVE_SUB_TABS_AUDIO : CREATIVE_SUB_TABS_ALL;
@@ -152,15 +154,36 @@ export default function AssetPickerModal({
   const [favHovered, setFavHovered] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
   const [projectHovIdx, setProjectHovIdx] = useState(null);
-  const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? null);
+  const [activeProjectId, setActiveProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? null);
   const projectBtnRef = useRef(null);
 
-  // 当 projects 列表变化时，同步 activeProjectId
+  // 弹窗打开时优先定位到当前关联项目，否则回退到第一个项目
   useEffect(() => {
-    if (projects.length > 0 && !projects.find(p => p.id === activeProjectId)) {
+    if (!open) return;
+    const preferredProjectId = (
+      defaultProjectId && projects.some((project) => project.id === defaultProjectId)
+    )
+      ? defaultProjectId
+      : (projects[0]?.id ?? null);
+    setActiveProjectId(preferredProjectId);
+    if (preferredProjectId) {
+      onProjectChange?.(preferredProjectId);
+    }
+  }, [defaultProjectId, onProjectChange, open, projects]);
+
+  // 当 projects 列表变化且当前选择失效时，同步 activeProjectId
+  useEffect(() => {
+    if (projects.length === 0) {
+      if (activeProjectId !== null) {
+        setActiveProjectId(null);
+      }
+      return;
+    }
+
+    if (!projects.find((project) => project.id === activeProjectId)) {
       setActiveProjectId(projects[0].id);
     }
-  }, [projects]);
+  }, [activeProjectId, projects]);
 
   // 当 accept 变化时，重置子 Tab 到第一个可用项
   useEffect(() => {
@@ -194,6 +217,7 @@ export default function AssetPickerModal({
     setActiveProjectId(p.id);
     setProjectOpen(false);
     setProjectHovIdx(null);
+    onProjectChange?.(p.id);
   };
 
   const getProjectBtnRect = () => projectBtnRef.current?.getBoundingClientRect() ?? null;

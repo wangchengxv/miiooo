@@ -1,8 +1,10 @@
 import asyncio
 import base64
+import ipaddress
 import mimetypes
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -16,7 +18,23 @@ def _log(msg: str):
 
 class VideoGenService:
     def __init__(self):
-        pass
+        self.video_task_max_wait_seconds = max(int(settings.VIDEO_TASK_MAX_WAIT_SECONDS), 1)
+        self.video_task_poll_interval_seconds = max(int(settings.VIDEO_TASK_POLL_INTERVAL_SECONDS), 1)
+
+    def _resolve_polling_seconds(
+        self,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
+    ) -> tuple[int, int]:
+        resolved_max_wait = (
+            self.video_task_max_wait_seconds if max_wait is None else max(int(max_wait), 1)
+        )
+        resolved_poll_interval = (
+            self.video_task_poll_interval_seconds
+            if poll_interval is None
+            else max(int(poll_interval), 1)
+        )
+        return resolved_max_wait, resolved_poll_interval
 
     def _headers(self, api_key: str) -> dict[str, str]:
         return {
@@ -50,13 +68,63 @@ class VideoGenService:
     def _is_data_uri(self, url: str) -> bool:
         return url.startswith("data:")
 
-    def _build_public_upload_url(self, url: str) -> str:
+    def _split_url(self, url: str):
+        try:
+            return urlsplit(url)
+        except ValueError:
+            return None
+
+    def _is_private_hostname(self, hostname: str | None) -> bool:
+        if not hostname:
+            return False
+
+        normalized = hostname.strip().strip("[]").lower()
+        if normalized in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}:
+            return True
+        if normalized.endswith(".local"):
+            return True
+
+        try:
+            ip = ipaddress.ip_address(normalized)
+        except ValueError:
+            return False
+
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+
+    def _get_public_upload_base_url(self) -> str | None:
         public_base_url = settings.PUBLIC_BASE_URL.strip()
         if not public_base_url:
+            return None
+
+        parsed = self._split_url(public_base_url)
+        if parsed and self._is_private_hostname(parsed.hostname):
+            return None
+        return public_base_url.rstrip("/")
+
+    def _extract_local_upload_path(self, url: str) -> str | None:
+        if not url:
+            return None
+
+        if url.startswith("/uploads/"):
+            return url
+
+        if not self._is_absolute_url(url):
+            return None
+
+        parsed = self._split_url(url)
+        if not parsed or not parsed.path.startswith("/uploads/"):
+            return None
+        if not self._is_private_hostname(parsed.hostname):
+            return None
+        return parsed.path
+
+    def _build_public_upload_url(self, url: str) -> str:
+        public_base_url = self._get_public_upload_base_url()
+        if not public_base_url:
             raise ValueError(
-                "当前图片是本地上传资源，未配置 PUBLIC_BASE_URL，外部视频模型无法访问该图片"
+                "当前资源是本地 / 私网托管文件，但未配置外网可访问的 PUBLIC_BASE_URL，外部视频模型无法访问该资源"
             )
-        return f"{public_base_url.rstrip('/')}{url}"
+        return f"{public_base_url}{url}"
 
     def _build_data_uri(self, data: bytes, content_type: str) -> str:
         encoded = base64.b64encode(data).decode("ascii")
@@ -491,6 +559,12 @@ class VideoGenService:
         if not url:
             raise ValueError(f"{media_label}地址不能为空")
 
+        local_upload_path = self._extract_local_upload_path(url)
+        if local_upload_path:
+            public_url = self._build_public_upload_url(local_upload_path)
+            _log(f"Using PUBLIC_BASE_URL for local {media_label}: {public_url}")
+            return public_url
+
         if self._is_absolute_url(url) or self._is_cos_signed_url(url):
             return url
 
@@ -546,6 +620,19 @@ class VideoGenService:
         if self._is_data_uri(url):
             return url
 
+        local_upload_path = self._extract_local_upload_path(url)
+        if local_upload_path:
+            public_base_url = self._get_public_upload_base_url()
+            if public_base_url:
+                public_url = f"{public_base_url}{local_upload_path}"
+                _log(f"Using PUBLIC_BASE_URL for local image: {public_url}")
+                return public_url
+            if allow_local_data_uri_fallback:
+                return self._read_local_image_as_data_uri(local_upload_path)
+            raise ValueError(
+                "当前图片是本地 / 私网托管资源，且未配置外网可访问的 PUBLIC_BASE_URL，外部视频模型无法访问该图片"
+            )
+
         if self._is_cos_signed_url(url):
             return await self._download_image_as_data_uri(url, client)
 
@@ -553,15 +640,15 @@ class VideoGenService:
             return url
 
         if url.startswith("/uploads/"):
-            public_base_url = settings.PUBLIC_BASE_URL.strip()
+            public_base_url = self._get_public_upload_base_url()
             if public_base_url:
-                public_url = self._build_public_upload_url(url)
+                public_url = f"{public_base_url}{url}"
                 _log(f"Using PUBLIC_BASE_URL for local image: {public_url}")
                 return public_url
             if allow_local_data_uri_fallback:
                 return self._read_local_image_as_data_uri(url)
             raise ValueError(
-                "当前图片是本地上传资源，未配置 PUBLIC_BASE_URL，外部视频模型无法访问该图片"
+                "当前图片是本地 / 私网托管资源，且未配置外网可访问的 PUBLIC_BASE_URL，外部视频模型无法访问该图片"
             )
 
         raise ValueError(f"不支持的图片地址格式: {url}")
@@ -585,15 +672,310 @@ class VideoGenService:
             )
         return prepared_urls
 
+    def _normalize_seedance_attachment(self, attachment: dict | None) -> dict | None:
+        if not isinstance(attachment, dict):
+            return None
+        url = str(attachment.get("url") or "").strip()
+        asset_type = str(attachment.get("asset_type") or "").strip()
+        if not url or asset_type not in {"image", "video", "audio"}:
+            return None
+        return {
+            "asset_id": str(attachment.get("asset_id") or "").strip() or None,
+            "asset_type": asset_type,
+            "asset_name": str(attachment.get("asset_name") or "").strip() or None,
+            "url": url,
+            "role": str(attachment.get("role") or "").strip() or None,
+            "source": str(attachment.get("source") or "").strip() or None,
+        }
+
+    def _append_unique_seedance_attachment(
+        self,
+        target: list[dict],
+        attachment: dict | None,
+    ) -> None:
+        normalized = self._normalize_seedance_attachment(attachment)
+        if not normalized:
+            return
+        key = (
+            normalized.get("asset_id")
+            or f"{normalized['asset_type']}:{normalized['url']}"
+        )
+        for index, current in enumerate(target):
+            current_key = current.get("asset_id") or f"{current['asset_type']}:{current['url']}"
+            if current_key != key:
+                continue
+            merged = dict(current)
+            for merge_key, merge_value in normalized.items():
+                if merge_value not in (None, ""):
+                    merged[merge_key] = merge_value
+            target[index] = merged
+            return
+        target.append(normalized)
+
+    def _build_seedance_attachment_pool(
+        self,
+        *,
+        attachments: list[dict] | None,
+        reference_mode: str | None,
+        image_url: str | None,
+        first_frame_url: str | None,
+        last_frame_url: str | None,
+        reference_video_url: str | None,
+        reference_audio_url: str | None,
+        first_frame_asset_id: str | None = None,
+        last_frame_asset_id: str | None = None,
+        reference_video_asset_id: str | None = None,
+        reference_audio_asset_id: str | None = None,
+        reference_image_asset_ids: list[str] | None = None,
+    ) -> list[dict]:
+        pool: list[dict] = []
+        for attachment in attachments or []:
+            self._append_unique_seedance_attachment(pool, attachment)
+
+        role_by_asset_id: dict[str, str] = {}
+        if first_frame_asset_id:
+            role_by_asset_id[str(first_frame_asset_id)] = "first_frame"
+        if last_frame_asset_id:
+            role_by_asset_id[str(last_frame_asset_id)] = "last_frame"
+        if reference_video_asset_id:
+            role_by_asset_id[str(reference_video_asset_id)] = "reference_video"
+        if reference_audio_asset_id:
+            role_by_asset_id[str(reference_audio_asset_id)] = "reference_audio"
+        for asset_id in reference_image_asset_ids or []:
+            normalized_asset_id = str(asset_id or "").strip()
+            if normalized_asset_id and normalized_asset_id not in role_by_asset_id:
+                role_by_asset_id[normalized_asset_id] = "reference_image"
+
+        if role_by_asset_id:
+            for index, attachment in enumerate(pool):
+                asset_id = str(attachment.get("asset_id") or "").strip()
+                forced_role = role_by_asset_id.get(asset_id)
+                if not forced_role:
+                    continue
+                updated_attachment = dict(attachment)
+                updated_attachment["role"] = forced_role
+                pool[index] = updated_attachment
+
+        normalized_reference_mode = (reference_mode or "full").strip() or "full"
+        image_role_priority = {
+            "first_frame": 0,
+            "last_frame": 1,
+            "reference_image": 2,
+        }
+
+        if normalized_reference_mode == "video_ref":
+            legacy_image_candidates = [
+                {"asset_type": "image", "url": first_frame_url or image_url, "role": "first_frame", "asset_name": "首帧参考"},
+                {"asset_type": "image", "url": last_frame_url, "role": "last_frame", "asset_name": "尾帧参考"},
+            ]
+        elif normalized_reference_mode == "first_frame":
+            legacy_image_candidates = [
+                {"asset_type": "image", "url": first_frame_url or image_url, "role": "first_frame", "asset_name": "首帧参考"},
+            ]
+        elif normalized_reference_mode == "last_frame":
+            legacy_image_candidates = [
+                {"asset_type": "image", "url": last_frame_url, "role": "last_frame", "asset_name": "尾帧参考"},
+            ]
+        else:
+            legacy_image_candidates = [
+                {"asset_type": "image", "url": image_url, "role": "reference_image", "asset_name": "参考图片"},
+                {"asset_type": "image", "url": first_frame_url, "role": "first_frame", "asset_name": "首帧参考"},
+                {"asset_type": "image", "url": last_frame_url, "role": "last_frame", "asset_name": "尾帧参考"},
+            ]
+
+        for attachment in legacy_image_candidates:
+            self._append_unique_seedance_attachment(pool, attachment)
+
+        if normalized_reference_mode == "full":
+            self._append_unique_seedance_attachment(
+                pool,
+                {
+                    "asset_type": "video",
+                    "url": reference_video_url,
+                    "role": "reference_video",
+                    "asset_name": "参考视频",
+                },
+            )
+            self._append_unique_seedance_attachment(
+                pool,
+                {
+                    "asset_type": "audio",
+                    "url": reference_audio_url,
+                    "role": "reference_audio",
+                    "asset_name": "参考音频",
+                },
+            )
+
+        images: list[dict] = []
+        videos: list[dict] = []
+        audios: list[dict] = []
+        for attachment in pool:
+            asset_type = attachment.get("asset_type")
+            if asset_type == "image":
+                images.append(attachment)
+            elif asset_type == "video" and normalized_reference_mode == "full":
+                videos.append(attachment)
+            elif asset_type == "audio" and normalized_reference_mode == "full":
+                audios.append(attachment)
+
+        images.sort(key=lambda item: image_role_priority.get(item.get("role") or "", 99))
+        return [*images, *videos, *audios]
+
+    def _rewrite_prompt_mentions_to_seedance_tokens(
+        self,
+        prompt: str,
+        mentions: list[dict] | None,
+        token_by_asset_id: dict[str, str],
+    ) -> str:
+        if not mentions:
+            return prompt
+
+        normalized_mentions: list[dict] = []
+        for mention in mentions:
+            if not isinstance(mention, dict):
+                continue
+            display_text = str(mention.get("display_text") or "").strip()
+            asset_id = str(mention.get("asset_id") or "").strip()
+            token = token_by_asset_id.get(asset_id)
+            if not display_text or not token:
+                continue
+            normalized_mentions.append(
+                {
+                    "display_text": display_text,
+                    "token": token,
+                    "start": mention.get("start"),
+                    "end": mention.get("end"),
+                }
+            )
+
+        ranged_mentions = [
+            item for item in normalized_mentions
+            if isinstance(item.get("start"), int) and isinstance(item.get("end"), int)
+        ]
+        if ranged_mentions:
+            ranged_mentions.sort(key=lambda item: item["start"])
+            parts: list[str] = []
+            cursor = 0
+            for item in ranged_mentions:
+                start = max(int(item["start"]), 0)
+                end = max(int(item["end"]), start)
+                if start < cursor or start > len(prompt):
+                    continue
+                parts.append(prompt[cursor:start])
+                parts.append(item["token"])
+                cursor = min(end, len(prompt))
+            parts.append(prompt[cursor:])
+            return "".join(parts)
+
+        resolved_prompt = prompt
+        for item in sorted(normalized_mentions, key=lambda current: len(current["display_text"]), reverse=True):
+            resolved_prompt = resolved_prompt.replace(item["display_text"], item["token"])
+        return resolved_prompt
+
+    def _build_seedance_prompt_and_content(
+        self,
+        *,
+        prompt: str,
+        attachments: list[dict] | None,
+        mentions: list[dict] | None,
+        reference_mode: str | None,
+        image_url: str | None,
+        first_frame_url: str | None,
+        last_frame_url: str | None,
+        reference_video_url: str | None,
+        reference_audio_url: str | None,
+        first_frame_asset_id: str | None = None,
+        last_frame_asset_id: str | None = None,
+        reference_video_asset_id: str | None = None,
+        reference_audio_asset_id: str | None = None,
+        reference_image_asset_ids: list[str] | None = None,
+    ) -> tuple[str, list[dict], list[dict]]:
+        final_attachments = self._build_seedance_attachment_pool(
+            attachments=attachments,
+            reference_mode=reference_mode,
+            image_url=image_url,
+            first_frame_url=first_frame_url,
+            last_frame_url=last_frame_url,
+            reference_video_url=reference_video_url,
+            reference_audio_url=reference_audio_url,
+            first_frame_asset_id=first_frame_asset_id,
+            last_frame_asset_id=last_frame_asset_id,
+            reference_video_asset_id=reference_video_asset_id,
+            reference_audio_asset_id=reference_audio_asset_id,
+            reference_image_asset_ids=reference_image_asset_ids,
+        )
+
+        token_counters = {"image": 0, "video": 0, "audio": 0}
+        token_prefix = {"image": "图片", "video": "视频", "audio": "音频"}
+        token_by_asset_id: dict[str, str] = {}
+        asset_bindings: list[dict] = []
+        content: list[dict] = []
+
+        for attachment in final_attachments:
+            asset_type = attachment["asset_type"]
+            token_counters[asset_type] += 1
+            resolved_token = f"{token_prefix[asset_type]}{token_counters[asset_type]}"
+            asset_id = attachment.get("asset_id")
+            if asset_id:
+                token_by_asset_id[asset_id] = resolved_token
+
+            asset_bindings.append(
+                {
+                    "asset_id": asset_id,
+                    "asset_type": asset_type,
+                    "asset_name": attachment.get("asset_name"),
+                    "url": attachment.get("url"),
+                    "role": attachment.get("role"),
+                    "source": attachment.get("source"),
+                    "resolved_token": resolved_token,
+                }
+            )
+
+        resolved_prompt = self._rewrite_prompt_mentions_to_seedance_tokens(
+            prompt,
+            mentions,
+            token_by_asset_id,
+        )
+        content.append({"type": "text", "text": resolved_prompt})
+
+        for attachment in final_attachments:
+            if attachment["asset_type"] == "image":
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": attachment["url"]},
+                        "role": "reference_image",
+                    }
+                )
+            elif attachment["asset_type"] == "video":
+                content.append(
+                    {
+                        "type": "video_url",
+                        "video_url": {"url": attachment["url"]},
+                        "role": "reference_video",
+                    }
+                )
+            elif attachment["asset_type"] == "audio":
+                content.append(
+                    {
+                        "type": "audio_url",
+                        "audio_url": {"url": attachment["url"]},
+                        "role": "reference_audio",
+                    }
+                )
+
+        return resolved_prompt, content, asset_bindings
+
     async def _poll_vidu_task(
         self,
         task_id: str,
         api_key: str,
         base_url: str,
-        max_wait: int = 300,
-        poll_interval: int = 5,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
     ) -> dict:
         """轮询 Vidu 任务直到完成或超时"""
+        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll Vidu task: {task_id}")
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
@@ -628,9 +1010,10 @@ class VideoGenService:
         task_id: str,
         api_key: str,
         base_url: str,
-        max_wait: int = 600,
-        poll_interval: int = 5,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
     ) -> dict:
+        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll Seedance task: {task_id}")
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
@@ -684,9 +1067,10 @@ class VideoGenService:
         task_id: str,
         api_key: str,
         base_url: str,
-        max_wait: int = 600,
-        poll_interval: int = 5,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
     ) -> dict:
+        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll Kling omni task: {task_id}")
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
@@ -721,9 +1105,10 @@ class VideoGenService:
         task_id: str,
         api_key: str,
         base_url: str,
-        max_wait: int = 600,
-        poll_interval: int = 5,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
     ) -> dict:
+        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll Kling text2video task: {task_id}")
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
@@ -758,9 +1143,10 @@ class VideoGenService:
         task_id: str,
         api_key: str,
         base_url: str,
-        max_wait: int = 600,
-        poll_interval: int = 5,
+        max_wait: int | None = None,
+        poll_interval: int | None = None,
     ) -> dict:
+        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll HappyHorse task: {task_id}")
         endpoint_templates = [
             "/v1/video/generations/{task_id}",
@@ -822,6 +1208,7 @@ class VideoGenService:
         image_url: str | None = None,
         model: str = "video-gen-1",
         duration: float | str = 5.0,
+        reference_mode: str | None = None,
         first_frame_url: str | None = None,
         last_frame_url: str | None = None,
         resolution: str | None = None,
@@ -835,12 +1222,21 @@ class VideoGenService:
         generate_mode: str | None = None,
         generate_audio: bool | None = None,
         watermark: bool | None = None,
+        mentions: list[dict] | None = None,
+        attachments: list[dict] | None = None,
+        first_frame_asset_id: str | None = None,
+        last_frame_asset_id: str | None = None,
+        reference_video_asset_id: str | None = None,
+        reference_audio_asset_id: str | None = None,
+        reference_image_asset_ids: list[str] | None = None,
     ) -> dict:
+        normalized_reference_mode = (reference_mode or "").strip() or None
         normalized_image_url = image_url
         normalized_first_frame_url = first_frame_url
         normalized_last_frame_url = last_frame_url
         normalized_reference_video_url = reference_video_url
         normalized_reference_audio_url = reference_audio_url
+        normalized_attachments: list[dict] = []
 
         async with httpx.AsyncClient(timeout=180.0) as client:
             if image_url:
@@ -857,15 +1253,46 @@ class VideoGenService:
                 normalized_reference_audio_url = self._prepare_external_media_url(
                     reference_audio_url, "参考音频"
                 )
+            for attachment in attachments or []:
+                normalized_attachment = self._normalize_seedance_attachment(attachment)
+                if not normalized_attachment:
+                    continue
+                if normalized_attachment["asset_type"] == "image":
+                    normalized_attachment["url"] = await self._prepare_external_image_url(
+                        normalized_attachment["url"],
+                        client,
+                    )
+                else:
+                    normalized_attachment["url"] = self._prepare_external_media_url(
+                        normalized_attachment["url"],
+                        "参考素材",
+                    )
+                normalized_attachments.append(normalized_attachment)
+
+        effective_image_url = normalized_image_url
+        effective_first_frame_url = normalized_first_frame_url
+        effective_last_frame_url = normalized_last_frame_url
+        if normalized_reference_mode == "first_frame":
+            effective_image_url = None
+            effective_last_frame_url = None
+            if not effective_first_frame_url:
+                effective_first_frame_url = normalized_image_url
+        elif normalized_reference_mode == "last_frame":
+            effective_image_url = None
+            effective_first_frame_url = None
+        elif normalized_reference_mode == "video_ref":
+            effective_image_url = None
+            if not effective_first_frame_url:
+                effective_first_frame_url = normalized_image_url
 
         if self._is_vidu_model(model):
             return await self._generate_vidu(
                 prompt=prompt,
                 api_key=api_key,
                 base_url=base_url,
-                image_url=normalized_image_url,
-                first_frame_url=normalized_first_frame_url,
-                last_frame_url=normalized_last_frame_url,
+                image_url=effective_image_url,
+                first_frame_url=effective_first_frame_url,
+                last_frame_url=effective_last_frame_url,
                 model=model,
                 duration=duration,
                 resolution=resolution,
@@ -878,9 +1305,10 @@ class VideoGenService:
                 prompt=prompt,
                 api_key=api_key,
                 base_url=base_url,
-                image_url=normalized_image_url,
-                first_frame_url=normalized_first_frame_url,
-                last_frame_url=normalized_last_frame_url,
+                image_url=effective_image_url,
+                first_frame_url=effective_first_frame_url,
+                last_frame_url=effective_last_frame_url,
+                reference_mode=normalized_reference_mode,
                 model=model,
                 duration=duration,
                 reference_video_url=normalized_reference_video_url,
@@ -889,6 +1317,13 @@ class VideoGenService:
                 generate_mode=generate_mode,
                 generate_audio=generate_audio,
                 watermark=watermark,
+                mentions=mentions,
+                attachments=normalized_attachments,
+                first_frame_asset_id=first_frame_asset_id,
+                last_frame_asset_id=last_frame_asset_id,
+                reference_video_asset_id=reference_video_asset_id,
+                reference_audio_asset_id=reference_audio_asset_id,
+                reference_image_asset_ids=reference_image_asset_ids or [],
             )
         elif self._is_happyhorse_model(model):
             return await self._generate_happyhorse(
@@ -923,8 +1358,8 @@ class VideoGenService:
                 reference_video_url=normalized_reference_video_url,
             )
 
-        resolved_image_url = normalized_image_url or normalized_first_frame_url
-        resolved_first_frame_url = normalized_first_frame_url or normalized_image_url
+        resolved_image_url = effective_image_url or effective_first_frame_url
+        resolved_first_frame_url = effective_first_frame_url or effective_image_url
 
         payload: dict = {
             "model": model,
@@ -941,8 +1376,8 @@ class VideoGenService:
             payload["image_url"] = resolved_image_url
         if resolved_first_frame_url:
             payload["first_frame_url"] = resolved_first_frame_url
-        if normalized_last_frame_url:
-            payload["last_frame_url"] = normalized_last_frame_url
+        if effective_last_frame_url:
+            payload["last_frame_url"] = effective_last_frame_url
         if resolution:
             payload["resolution"] = resolution
         if sound_effect:
@@ -1074,6 +1509,7 @@ class VideoGenService:
         image_url: str | None = None,
         first_frame_url: str | None = None,
         last_frame_url: str | None = None,
+        reference_mode: str | None = None,
         model: str = "doubao-seedance-2.0",
         duration: float | str = 5.0,
         reference_video_url: str | None = None,
@@ -1082,36 +1518,32 @@ class VideoGenService:
         generate_mode: str | None = None,
         generate_audio: bool | None = None,
         watermark: bool | None = None,
+        mentions: list[dict] | None = None,
+        attachments: list[dict] | None = None,
+        first_frame_asset_id: str | None = None,
+        last_frame_asset_id: str | None = None,
+        reference_video_asset_id: str | None = None,
+        reference_audio_asset_id: str | None = None,
+        reference_image_asset_ids: list[str] | None = None,
     ) -> dict:
         normalized_duration = self._normalize_seedance_duration(duration)
-        content = [{"type": "text", "text": prompt}]
-
-        reference_images: list[str] = []
-        primary_reference_image = first_frame_url or image_url
-        if primary_reference_image:
-            reference_images.append(primary_reference_image)
-        if last_frame_url and last_frame_url not in reference_images:
-            reference_images.append(last_frame_url)
-
-        for reference_image in reference_images:
-            content.append({
-                "type": "image_url",
-                "image_url": {"url": reference_image},
-                "role": "reference_image"
-            })
-
-        if reference_video_url:
-            content.append({
-                "type": "video_url",
-                "video_url": {"url": reference_video_url},
-                "role": "reference_video"
-            })
-        if reference_audio_url:
-            content.append({
-                "type": "audio_url",
-                "audio_url": {"url": reference_audio_url},
-                "role": "reference_audio"
-            })
+        normalized_reference_mode = (reference_mode or "full").strip() or "full"
+        resolved_prompt, content, asset_bindings = self._build_seedance_prompt_and_content(
+            prompt=prompt,
+            attachments=attachments,
+            mentions=mentions,
+            reference_mode=normalized_reference_mode,
+            image_url=image_url,
+            first_frame_url=first_frame_url,
+            last_frame_url=last_frame_url,
+            reference_video_url=reference_video_url,
+            reference_audio_url=reference_audio_url,
+            first_frame_asset_id=first_frame_asset_id,
+            last_frame_asset_id=last_frame_asset_id,
+            reference_video_asset_id=reference_video_asset_id,
+            reference_audio_asset_id=reference_audio_asset_id,
+            reference_image_asset_ids=reference_image_asset_ids,
+        )
 
         payload: dict = {
             "model": model,
@@ -1154,6 +1586,9 @@ class VideoGenService:
                 "duration": result.get("duration") or payload.get("duration", 5),
                 "thumbnail_url": result.get("thumbnail_url", ""),
                 "task_id": task_id,
+                "prompt_raw": prompt,
+                "prompt_resolved": resolved_prompt,
+                "asset_bindings": asset_bindings,
             }
 
     async def _generate_happyhorse(

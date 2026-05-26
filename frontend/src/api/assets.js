@@ -7,6 +7,26 @@ export function normalizeMediaUrl(url) {
   return buildApiUrl(`/${url}`);
 }
 
+export function isVideoFileUrl(url) {
+  if (!url) return false;
+  return /\.(mp4|mov|m4v|webm|m3u8)(?:[?#]|$)/i.test(url);
+}
+
+export function getPreviewImageUrl(asset = {}, explicitType = '') {
+  const type = explicitType || asset.type || asset.assetType || asset.asset_type || '';
+  const previewUrl = normalizeMediaUrl(asset.previewUrl || asset.preview_url);
+  const thumbnailUrl = normalizeMediaUrl(asset.thumbnail_url || asset.thumbnailUrl);
+  const originalUrl = normalizeMediaUrl(asset.file_url || asset.url || asset.original_url || asset.audio_url || asset.video_url);
+
+  if (type === 'video') {
+    if (previewUrl && !isVideoFileUrl(previewUrl)) return previewUrl;
+    if (thumbnailUrl && !isVideoFileUrl(thumbnailUrl)) return thumbnailUrl;
+    return null;
+  }
+
+  return previewUrl || thumbnailUrl || originalUrl;
+}
+
 function ensureList(response) {
   if (Array.isArray(response)) return response;
   if (Array.isArray(response?.list)) return response.list;
@@ -56,7 +76,7 @@ function resolveAssetDuration(asset = {}) {
 function normalizePickerAsset(asset = {}) {
   const type = asset.asset_type || asset.type || null;
   const url = normalizeMediaUrl(asset.file_url || asset.url || asset.original_url || asset.audio_url);
-  const thumbnailUrl = normalizeMediaUrl(asset.thumbnail_url || asset.thumbnailUrl) || url;
+  const thumbnailUrl = getPreviewImageUrl(asset, type);
 
   return {
     id: asset.id,
@@ -74,6 +94,8 @@ function normalizePickerAsset(asset = {}) {
     resolution: resolveAssetResolution(asset) || '',
     ratio: resolveAssetRatio(asset) || '',
     createdAt: asset.created_at || asset.createdAt || '',
+    deletedAt: asset.deleted_at || asset.deletedAt || '',
+    isDeleted: Boolean(asset.is_deleted ?? asset.isDeleted),
     raw: asset,
   };
 }
@@ -158,6 +180,19 @@ function groupCreativeAssets(payload = {}) {
     videos: ensureList(payload.videos).map(normalizeCreationVideoAsset),
     dubbing: ensureList(payload.audios).map(normalizeCreationAudioAsset),
   };
+}
+
+function groupDeletedCreativeAssets(assets = []) {
+  return assets.reduce(
+    (groups, asset) => {
+      const normalized = normalizePickerAsset(asset);
+      if (normalized.type === 'image') groups.images.push(normalized);
+      else if (normalized.type === 'video') groups.videos.push(normalized);
+      else if (normalized.type === 'audio') groups.dubbing.push(normalized);
+      return groups;
+    },
+    emptyCreativeAssetGroups(),
+  );
 }
 
 async function apiListAssets(params = {}) {
@@ -381,6 +416,16 @@ export async function apiGetCreativeAssets() {
   return groupCreativeAssets(await apiGetCreationPayload());
 }
 
+export async function apiGetCreativeTrashAssets() {
+  const assets = await apiListAssets({
+    deleted_only: true,
+    scope: 'creation',
+    page: 1,
+    page_size: 200,
+  });
+  return groupDeletedCreativeAssets(assets);
+}
+
 export async function apiGetAssets(params = {}) {
   const assets = await apiListAssets({
     page: 1,
@@ -419,11 +464,37 @@ export async function apiBatchDeleteAssets(assetIds = []) {
   });
 }
 
+export async function apiRestoreAsset(assetId) {
+  if (!assetId) return null;
+  return apiRequest(`/api/assets/${assetId}/restore`, {
+    method: 'POST',
+  });
+}
+
+export async function apiBatchRestoreAssets(assetIds = []) {
+  if (!assetIds.length) return null;
+  return apiRequest('/api/assets/restore', {
+    method: 'POST',
+    body: { asset_ids: assetIds },
+  });
+}
+
 export async function apiDownloadProjectAssets(projectId) {
   const { blob, headers } = await apiDownload(`/api/projects/${projectId}/assets/download`, {
     method: 'POST',
   });
   triggerBlobDownload(blob, parseFileNameFromHeaders(headers, `project_assets_${projectId}.zip`));
+}
+
+export async function apiDownloadAsset(assetId, fallbackName = 'asset', options = {}) {
+  if (!assetId) return;
+  const { preferOriginal = true } = options;
+  const searchParams = new URLSearchParams();
+  searchParams.set('prefer_origin', preferOriginal ? 'true' : 'false');
+  const { blob, headers } = await apiDownload(`/api/assets/${assetId}/download?${searchParams.toString()}`, {
+    method: 'GET',
+  });
+  triggerBlobDownload(blob, parseFileNameFromHeaders(headers, fallbackName));
 }
 
 export async function apiDownloadByUrl(url, fileName = 'asset') {
@@ -493,12 +564,8 @@ export async function apiDownloadCreativeAsset(type, id, fallbackName = 'asset')
   }
 
   if (type === 'video') {
-    const detail = await apiRequest(`/api/creation/videos?page=1&page_size=100`);
-    const target = ensureList(detail).find((item) => item.id === id);
-    const videoUrl = normalizeMediaUrl(target?.file_url || target?.video_url || target?.url);
-    if (videoUrl) {
-      await apiDownloadByUrl(videoUrl, `${fallbackName}.mp4`);
-    }
+    const { blob, headers } = await apiDownload(`/api/creation/videos/${id}/download`);
+    triggerBlobDownload(blob, parseFileNameFromHeaders(headers, `${fallbackName}.mp4`));
   }
 }
 
@@ -523,11 +590,11 @@ export async function apiBatchDownloadCreativeAssets(type, ids = [], fallbackNam
     return;
   }
 
-  const creativeAssets = await apiGetCreativeAssets();
-  const candidates = creativeAssets.videos.filter((item) => ids.includes(item.id));
-  for (const item of candidates) {
-    // Sequential downloads avoid opening too many authenticated requests at once.
-    // eslint-disable-next-line no-await-in-loop
-    await apiDownloadByUrl(item.url, `${item.name || 'video'}.mp4`);
+  if (type === 'video') {
+    const { blob, headers } = await apiDownload('/api/creation/videos/batch-download', {
+      method: 'POST',
+      body: { asset_ids: ids },
+    });
+    triggerBlobDownload(blob, parseFileNameFromHeaders(headers, `${fallbackName}.zip`));
   }
 }

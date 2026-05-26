@@ -17,6 +17,7 @@ from app.models.audio_clip import AudioClip
 from app.models.composition import Composition
 from app.models.storyboard import Storyboard
 from app.models.video_clip import VideoClip
+from app.services.asset_recycle import apply_asset_visibility
 from app.services.media_storage import get_upload_root, is_managed_upload_url
 from app.utils.url_security import validate_outbound_url
 
@@ -154,11 +155,13 @@ async def _load_project_assets(
         return {}
 
     result = await db.execute(
-        select(Asset).where(
-            Asset.user_id == user_id,
-            Asset.project_id == project_id,
-            Asset.asset_type == asset_type,
-            Asset.id.in_(asset_ids),
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.user_id == user_id,
+                Asset.project_id == project_id,
+                Asset.asset_type == asset_type,
+                Asset.id.in_(asset_ids),
+            )
         )
     )
     return {asset.id: asset for asset in result.scalars().all()}

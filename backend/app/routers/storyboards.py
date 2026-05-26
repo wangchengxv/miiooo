@@ -2,6 +2,7 @@ import io
 import re
 import zipfile
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID
 
@@ -30,10 +31,12 @@ from app.services.model_capabilities import (
     validate_image_request,
     validate_video_request,
 )
+from app.services.asset_recycle import apply_asset_visibility
 from app.services.media_storage import (
     build_upload_url,
     get_media_fallback_extension,
     persist_if_external,
+    persist_many_if_external,
     persist_remote_file,
     persist_uploaded_file,
     resolve_upload_dir,
@@ -329,12 +332,13 @@ async def _get_storyboard_video_assets(
     user_id: UUID,
 ) -> tuple[dict[str, list[Asset]], dict[str, list[Asset]]]:
     result = await db.execute(
-        select(Asset)
-        .where(
-            Asset.user_id == user_id,
-            Asset.project_id == project_id,
-            Asset.category == "storyboard",
-            Asset.asset_type == "video",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.user_id == user_id,
+                Asset.project_id == project_id,
+                Asset.category == "storyboard",
+                Asset.asset_type == "video",
+            )
         )
         .order_by(Asset.created_at.desc())
     )
@@ -782,6 +786,8 @@ class GenerateVideoRequest(BaseModel):
     mode: str = "multi_param"
     prompt: str | None = None
     model: str = "video-gen-1"
+    reference_mode: str | None = None
+    reference_images: list[str] | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
     duration: float | str = 5.0
@@ -794,6 +800,33 @@ class GenerateVideoRequest(BaseModel):
     generate_audio: bool | None = None
     watermark: bool | None = None
     mentioned_subjects: list[str] | None = None
+    mentions: list["StoryboardPromptMention"] | None = None
+    attachments: list["StoryboardAssetBinding"] | None = None
+    first_frame_asset_id: str | None = None
+    last_frame_asset_id: str | None = None
+    reference_video_asset_id: str | None = None
+    reference_audio_asset_id: str | None = None
+    reference_image_asset_ids: list[str] | None = None
+
+
+class StoryboardPromptMention(BaseModel):
+    mention_id: str | None = None
+    asset_id: str | None = None
+    asset_type: Literal["image", "video", "audio"] | None = None
+    asset_name: str | None = None
+    display_text: str
+    start: int | None = None
+    end: int | None = None
+    intended_role: str | None = None
+
+
+class StoryboardAssetBinding(BaseModel):
+    asset_id: str | None = None
+    asset_type: Literal["image", "video", "audio"] | None = None
+    asset_name: str | None = None
+    url: str | None = None
+    role: str | None = None
+    source: str | None = None
 
 
 @router.post("/{storyboard_id}/generate-video", response_model=StoryboardResponse)
@@ -829,8 +862,11 @@ async def generate_storyboard_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    first_frame = req.first_frame_url or sb.image_url
+    explicit_first_frame = req.first_frame_url
+    first_frame = explicit_first_frame or sb.image_url
     last_frame = req.last_frame_url
+    request_reference_images = _resolve_reference_images(req.model_dump())
+    reference_images = request_reference_images or list(sb.reference_image_urls or [])
     reference_video_url = req.reference_video_url or stored_gen_params.get("reference_video_url")
     reference_audio_url = req.reference_audio_url or stored_gen_params.get("reference_audio_url")
     ratio = req.ratio or stored_gen_params.get("ratio") or "16:9"
@@ -853,15 +889,19 @@ async def generate_storyboard_video(
             stored_value=stored_gen_params.get("watermark"),
         )
     )
-    reference_mode = infer_video_reference_mode(
-        model,
-        first_frame_url=first_frame,
-        last_frame_url=last_frame,
-        reference_video_url=reference_video_url,
-        fallback_to_full_on_unsupported_first_frame=True,
+    reference_mode = (
+        (req.reference_mode or "").strip()
+        or infer_video_reference_mode(
+            model,
+            first_frame_url=first_frame,
+            last_frame_url=last_frame,
+            reference_video_url=reference_video_url,
+            fallback_to_full_on_unsupported_first_frame=True,
+        )
     )
     validated = validate_video_request(
         model=model,
+        prompt=prompt,
         ratio=ratio,
         resolution=req.resolution,
         duration=req.duration,
@@ -870,11 +910,40 @@ async def generate_storyboard_video(
         last_frame_url=last_frame,
         reference_video_url=reference_video_url,
         reference_audio_url=reference_audio_url,
+        attachments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.attachments or [])
+        ],
+        first_frame_asset_id=req.first_frame_asset_id,
+        last_frame_asset_id=req.last_frame_asset_id,
+        reference_video_asset_id=req.reference_video_asset_id,
+        reference_audio_asset_id=req.reference_audio_asset_id,
+        reference_image_asset_ids=req.reference_image_asset_ids or [],
         generate_audio=generate_audio,
         watermark=watermark,
     )
-    effective_first_frame = first_frame if validated["reference_mode"] in {"first_frame", "video_ref"} else None
-    effective_last_frame = last_frame if validated["reference_mode"] == "video_ref" else None
+    primary_reference_image = reference_images[0] if len(reference_images) > 0 else None
+    secondary_reference_image = reference_images[1] if len(reference_images) > 1 else None
+    effective_image_url = primary_reference_image if validated["reference_mode"] == "full" else None
+    effective_first_frame = None
+    if validated["reference_mode"] in {"first_frame", "video_ref"}:
+        effective_first_frame = first_frame
+    elif validated["reference_mode"] == "full":
+        effective_first_frame = explicit_first_frame
+    effective_last_frame = (
+        last_frame
+        if validated["reference_mode"] in {"full", "last_frame", "video_ref"}
+        else None
+    )
+    if validated["reference_mode"] == "full":
+        if not effective_image_url and effective_first_frame:
+            effective_image_url = effective_first_frame
+        if not effective_image_url and primary_reference_image:
+            effective_image_url = primary_reference_image
+        if not effective_image_url and not effective_first_frame and sb.image_url:
+            effective_first_frame = sb.image_url
+        if not effective_last_frame and secondary_reference_image:
+            effective_last_frame = secondary_reference_image
     ratio = validated["ratio"] or ratio
 
     api_key, base_url = key_data
@@ -884,8 +953,10 @@ async def generate_storyboard_video(
             prompt=prompt,
             api_key=api_key,
             base_url=base_url,
+            image_url=effective_image_url,
             model=model,
             duration=req.duration,
+            reference_mode=validated["reference_mode"],
             first_frame_url=effective_first_frame,
             last_frame_url=effective_last_frame,
             resolution=validated["resolution"],
@@ -896,6 +967,19 @@ async def generate_storyboard_video(
             generate_mode=generate_mode,
             generate_audio=generate_audio,
             watermark=watermark,
+            mentions=[
+                item.model_dump(exclude_none=True)
+                for item in (req.mentions or [])
+            ],
+            attachments=[
+                item.model_dump(exclude_none=True)
+                for item in (req.attachments or [])
+            ],
+            first_frame_asset_id=req.first_frame_asset_id,
+            last_frame_asset_id=req.last_frame_asset_id,
+            reference_video_asset_id=req.reference_video_asset_id,
+            reference_audio_asset_id=req.reference_audio_asset_id,
+            reference_image_asset_ids=req.reference_image_asset_ids or [],
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"视频生成失败: {str(e)}")
@@ -918,15 +1002,28 @@ async def generate_storyboard_video(
         fallback_extension=get_media_fallback_extension("image"),
         url_label="分镜视频缩略图地址",
     )
+    reference_images_to_persist = list(
+        dict.fromkeys(
+            request_reference_images
+            or [url for url in [effective_image_url, effective_first_frame, effective_last_frame] if url]
+        )
+    )
+    reference_image_urls = await persist_many_if_external(
+        reference_images_to_persist,
+        f"storyboards/{project_id}/video-reference-images",
+        fallback_extension=get_media_fallback_extension("image"),
+        url_label="分镜视频参考图地址",
+    )
 
     sb.video_url = video_url
-    sb.reference_image_urls = [url for url in [effective_first_frame, effective_last_frame] if url] or None
+    sb.reference_image_urls = reference_image_urls or None
     video_duration = _coerce_float(result_data.get("duration")) or _coerce_float(req.duration)
     video_resolution = validated["resolution"] or stored_gen_params.get("video_resolution")
     sb.gen_params = {
         **stored_gen_params,
         "reference_video_url": reference_video_url,
         "reference_audio_url": reference_audio_url,
+        "reference_mode": validated["reference_mode"],
         "ratio": ratio,
         "generate_mode": generate_mode,
         "generate_audio": generate_audio,
@@ -936,6 +1033,9 @@ async def generate_storyboard_video(
         "video_ratio": ratio,
         "video_duration": video_duration,
         "video_thumbnail_url": video_thumbnail_url,
+        "prompt_raw": prompt,
+        "prompt_resolved": result_data.get("prompt_resolved") or prompt,
+        "asset_bindings": result_data.get("asset_bindings") or [],
     }
 
     asset = Asset(
@@ -957,6 +1057,9 @@ async def generate_storyboard_video(
             "ratio": ratio,
             "thumbnail_url": video_thumbnail_url,
             "source": "storyboard_video_preview",
+            "prompt_raw": prompt,
+            "prompt_resolved": result_data.get("prompt_resolved") or prompt,
+            "asset_bindings": result_data.get("asset_bindings") or [],
         },
     )
     db.add(asset)

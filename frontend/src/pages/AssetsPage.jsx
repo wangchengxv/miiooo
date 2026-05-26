@@ -2,17 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiBatchDeleteAssets,
   apiBatchDeleteCreativeAssets,
+  apiBatchDownloadCreativeAssets,
+  apiBatchRestoreAssets,
   apiDeleteAsset,
   apiDeleteCreativeAsset,
-  apiDownloadByUrl,
+  apiDownloadAsset,
   apiDownloadCreativeAsset,
   apiDownloadProjectAssets,
   apiGetAssets,
   apiGetCreativeAssets,
+  apiGetCreativeTrashAssets,
+  getPreviewImageUrl,
+  apiRestoreAsset,
   apiToggleAssetStar,
   apiToggleCreativeFavorite,
   apiUpdateAsset,
 } from '../api/assets';
+import FloatingToast from '../components/FloatingToast';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
@@ -82,11 +88,17 @@ function getAssetStorageInfo(metadata) {
   };
 
   const importSource = readString(safeMetadata.import_source);
-  let importSourceLabel = importSource;
-  if (importSource === 'manual_asset_import') importSourceLabel = '手动导入';
-  if (importSource === 'creation_shot_import') importSourceLabel = '镜头导入';
-  if (importSource === 'ai_generation') importSourceLabel = 'AI 生成';
-  if (importSource === 'migration') importSourceLabel = '历史回填';
+  const fallbackImportSource = importSource || (
+    safeMetadata.source === 'creation_upload' || safeMetadata.uploaded_via === 'creation'
+      ? 'user_upload'
+      : null
+  );
+  let importSourceLabel = fallbackImportSource;
+  if (fallbackImportSource === 'manual_asset_import') importSourceLabel = '手动导入';
+  if (fallbackImportSource === 'creation_shot_import') importSourceLabel = '镜头导入';
+  if (fallbackImportSource === 'ai_generation') importSourceLabel = 'AI 生成';
+  if (fallbackImportSource === 'migration') importSourceLabel = '历史回填';
+  if (fallbackImportSource === 'user_upload') importSourceLabel = '用户上传';
 
   const storageMode = readString(safeMetadata.storage_mode);
   const isManaged = storageMode === 'managed_upload';
@@ -127,6 +139,15 @@ function TrashIcon({ color = 'currentColor' }) {
       <path d="M9.333 6.667V11" stroke={color} strokeLinecap="round" />
       <path d="M1.333 3.333H14.667" stroke={color} strokeLinecap="round" />
       <path d="M5.333 3.333L6.43 1.333H9.592L10.667 3.333H5.333Z" stroke={color} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function RestoreIcon({ color = 'currentColor' }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+      <path d="M5.333 5.333H2.667V2.667" stroke={color} strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.667 5.333A5.333 5.333 0 1 1 4.229 9.104" stroke={color} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -193,6 +214,15 @@ function ImageIcon({ color = 'rgba(255,255,255,0.4)' }) {
   );
 }
 
+function VideoIcon({ color = 'rgba(255,255,255,0.4)' }) {
+  return (
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" style={{ flexShrink: 0 }}>
+      <rect x="4" y="7" width="24" height="18" rx="4" stroke={color} strokeWidth="1.5" />
+      <path d="M14 12.5L20 16L14 19.5V12.5Z" fill={color} />
+    </svg>
+  );
+}
+
 function Waveform() {
   const bars = [6, 10, 8, 12, 7, 14, 9, 5, 11, 7, 13, 8];
   return (
@@ -223,26 +253,6 @@ function ActionButton({ children, onClick, danger = false, disabled = false }) {
     >
       {children}
     </button>
-  );
-}
-
-function NoticeBar({ notice }) {
-  if (!notice?.message) return null;
-
-  const toneClass =
-    notice.tone === 'error'
-      ? 'border-red-alpha-40 bg-red-alpha-10 text-text-danger'
-      : notice.tone === 'success'
-        ? 'border-green-alpha-40 bg-green-alpha-10 text-green-300'
-        : 'border-blue-alpha-40 bg-blue-alpha-10 text-brand-main';
-
-  return (
-    <div
-      className={`mx-0 rounded-[10px] border px-[14px] py-[10px] text-[13px] leading-[18px] ${toneClass}`}
-      style={{ fontFamily: FONT }}
-    >
-      {notice.message}
-    </div>
   );
 }
 
@@ -528,7 +538,19 @@ function SearchField({ value, onChange, placeholder = '搜索资产...' }) {
   );
 }
 
-function BatchToolbar({ batchMode, selectedCount, allSelected, onEnterBatch, onSelectAll, onDelete, onCancel }) {
+function BatchToolbar({
+  batchMode,
+  selectedCount,
+  allSelected,
+  onEnterBatch,
+  onSelectAll,
+  onDownload,
+  onDelete,
+  onCancel,
+  actionLabel = '删除',
+  actionDanger = true,
+  downloading = false,
+}) {
   if (!batchMode) {
     return <ActionButton onClick={onEnterBatch}>批量操作</ActionButton>;
   }
@@ -539,7 +561,10 @@ function BatchToolbar({ batchMode, selectedCount, allSelected, onEnterBatch, onS
         已选 {selectedCount}
       </span>
       <ActionButton onClick={onSelectAll}>{allSelected ? '已全选' : '全选'}</ActionButton>
-      <ActionButton onClick={onDelete} danger disabled={selectedCount === 0}>删除</ActionButton>
+      <ActionButton onClick={onDownload} disabled={selectedCount === 0 || downloading}>
+        {downloading ? '下载中...' : '下载'}
+      </ActionButton>
+      <ActionButton onClick={onDelete} danger={actionDanger} disabled={selectedCount === 0}>{actionLabel}</ActionButton>
       <ActionButton onClick={onCancel}>取消</ActionButton>
     </div>
   );
@@ -551,6 +576,7 @@ function AssetCard({
   selected,
   hovered,
   projectMode,
+  trashMode = false,
   onHover,
   onLeave,
   onSelect,
@@ -558,8 +584,12 @@ function AssetCard({
   onToggleStar,
   onTogglePrimary,
   onDelete,
+  onRestore,
 }) {
-  const previewUrl = asset.thumbnailUrl || asset.url;
+  const previewUrl = getPreviewImageUrl(asset, asset.type);
+  const dateLabel = trashMode && asset.deletedAt
+    ? `删除于 ${new Date(asset.deletedAt).toLocaleDateString('zh-CN')}`
+    : `${asset.category || asset.type} · ${asset.createdAt ? new Date(asset.createdAt).toLocaleDateString('zh-CN') : '未记录'}`;
 
   return (
     <div
@@ -576,6 +606,10 @@ function AssetCard({
           <img src={previewUrl} alt={asset.name} className="h-full w-full object-cover" />
         ) : asset.type === 'video' && previewUrl ? (
           <img src={previewUrl} alt={asset.name} className="h-full w-full object-cover" />
+        ) : asset.type === 'video' ? (
+          <div className="flex h-full w-full items-center justify-center">
+            <VideoIcon />
+          </div>
         ) : asset.type === 'audio' ? (
           <div className="flex h-full w-full items-center justify-center">
             <Waveform />
@@ -610,38 +644,56 @@ function AssetCard({
           </div>
         ) : hovered ? (
           <div className="absolute inset-0 flex items-end justify-center gap-[6px] bg-black-30 px-[12px] pb-[12px]">
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleStar();
-              }}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100"
-            >
-              <StarIcon filled={asset.starred} />
-            </button>
-            {projectMode ? (
+            {trashMode ? (
               <button
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  onTogglePrimary();
+                  onRestore?.();
                 }}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100 text-text-inverse"
+                className="inline-flex h-9 items-center justify-center gap-[6px] rounded-medium border border-white-10 bg-white-100 px-[14px] text-text-inverse"
               >
-                <CheckSquareIcon color="currentColor" />
+                <RestoreIcon color="currentColor" />
+                <span className="text-[12px] leading-[16px]" style={{ fontFamily: FONT_MEDIUM }}>
+                  恢复
+                </span>
               </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onDelete();
-              }}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100 text-red-400"
-            >
-              <TrashIcon color="currentColor" />
-            </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onToggleStar();
+                  }}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100"
+                >
+                  <StarIcon filled={asset.starred} />
+                </button>
+                {projectMode ? (
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onTogglePrimary();
+                    }}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100 text-text-inverse"
+                  >
+                    <CheckSquareIcon color="currentColor" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onDelete();
+                  }}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-medium border border-white-10 bg-white-100 text-red-400"
+                >
+                  <TrashIcon color="currentColor" />
+                </button>
+              </>
+            )}
           </div>
         ) : null}
       </div>
@@ -651,7 +703,7 @@ function AssetCard({
           {asset.name}
         </p>
         <p className="text-[10px] leading-[14px] text-text-secondary" style={{ fontFamily: FONT }}>
-          {asset.category || asset.type} · {asset.createdAt ? new Date(asset.createdAt).toLocaleDateString('zh-CN') : '未记录'}
+          {dateLabel}
         </p>
       </div>
     </div>
@@ -684,7 +736,7 @@ function StorageBlock({ label, value }) {
   );
 }
 
-function ImageDetailModal({ asset, busy, onClose, onCopyPrompt, onDownload, onToggleLike, onDelete }) {
+function ImageDetailModal({ asset, busy, trashMode = false, onClose, onCopyPrompt, onDownload, onToggleLike, onDelete, onRestore }) {
   const storageInfo = getAssetStorageInfo(asset.raw?.metadata_json);
   const referenceImages = Array.isArray(asset.raw?.reference_image_urls) ? asset.raw.reference_image_urls : [];
 
@@ -766,14 +818,23 @@ function ImageDetailModal({ asset, busy, onClose, onCopyPrompt, onDownload, onTo
               <DownloadIcon color="currentColor" />
               下载原图
             </ActionButton>
-            <ActionButton onClick={onToggleLike} disabled={busy}>
-              <StarIcon filled={asset.starred} />
-              {asset.starred ? '取消收藏' : '收藏图片'}
-            </ActionButton>
-            <ActionButton onClick={onDelete} danger disabled={busy}>
-              <TrashIcon color="currentColor" />
-              删除图片
-            </ActionButton>
+            {trashMode ? (
+              <ActionButton onClick={onRestore} disabled={busy}>
+                <RestoreIcon color="currentColor" />
+                恢复图片
+              </ActionButton>
+            ) : (
+              <>
+                <ActionButton onClick={onToggleLike} disabled={busy}>
+                  <StarIcon filled={asset.starred} />
+                  {asset.starred ? '取消收藏' : '收藏图片'}
+                </ActionButton>
+                <ActionButton onClick={onDelete} danger disabled={busy}>
+                  <TrashIcon color="currentColor" />
+                  删除图片
+                </ActionButton>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -781,7 +842,7 @@ function ImageDetailModal({ asset, busy, onClose, onCopyPrompt, onDownload, onTo
   );
 }
 
-function AssetDetailModal({ asset, busy, onClose, onSaveName, onSaveDescription, onDownload, onToggleLike, onDelete }) {
+function AssetDetailModal({ asset, busy, trashMode = false, onClose, onSaveName, onSaveDescription, onDownload, onToggleLike, onDelete, onRestore }) {
   const [editingName, setEditingName] = useState(false);
   const [editingDescription, setEditingDescription] = useState(false);
   const [nameValue, setNameValue] = useState(asset.name);
@@ -794,7 +855,7 @@ function AssetDetailModal({ asset, busy, onClose, onSaveName, onSaveDescription,
     setEditingDescription(false);
   }, [asset]);
 
-  const canEdit = asset.sourceKind === 'project';
+  const canEdit = asset.sourceKind === 'project' && !trashMode;
 
   return (
     <div className="fixed inset-0 z-[90] flex items-center justify-center bg-surface-overlay backdrop-blur-[20px] px-4" onClick={onClose}>
@@ -802,7 +863,7 @@ function AssetDetailModal({ asset, busy, onClose, onSaveName, onSaveDescription,
         <div className="flex min-w-0 flex-1 flex-col bg-neutral-300">
           <div className="flex flex-1 items-center justify-center p-[24px]">
             {asset.type === 'video' && asset.url ? (
-              <video src={asset.url} controls className="max-h-full max-w-full rounded-[18px]" />
+              <video src={asset.url} controls autoPlay muted loop className="max-h-full max-w-full rounded-[18px]" />
             ) : asset.type === 'audio' ? (
               <div className="flex w-full max-w-[420px] flex-col items-center gap-[24px] rounded-[24px] border border-white-8 bg-neutral-200 px-[24px] py-[32px]">
                 <div className="flex h-[88px] w-[88px] items-center justify-center rounded-full bg-blue-alpha-20">
@@ -920,14 +981,23 @@ function AssetDetailModal({ asset, busy, onClose, onSaveName, onSaveDescription,
               <DownloadIcon color="currentColor" />
               下载资源
             </ActionButton>
-            <ActionButton onClick={onToggleLike} disabled={busy}>
-              <StarIcon filled={asset.starred} />
-              {asset.starred ? '取消收藏' : '收藏资源'}
-            </ActionButton>
-            <ActionButton onClick={onDelete} danger disabled={busy}>
-              <TrashIcon color="currentColor" />
-              删除资源
-            </ActionButton>
+            {trashMode ? (
+              <ActionButton onClick={onRestore} disabled={busy}>
+                <RestoreIcon color="currentColor" />
+                恢复资源
+              </ActionButton>
+            ) : (
+              <>
+                <ActionButton onClick={onToggleLike} disabled={busy}>
+                  <StarIcon filled={asset.starred} />
+                  {asset.starred ? '取消收藏' : '收藏资源'}
+                </ActionButton>
+                <ActionButton onClick={onDelete} danger disabled={busy}>
+                  <TrashIcon color="currentColor" />
+                  删除资源
+                </ActionButton>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -953,6 +1023,7 @@ function EmptyState({ title, description }) {
 
 export default function AssetsPage({ projects = [], onProjectRename, onProjectDelete }) {
   const [viewMode, setViewMode] = useState('project');
+  const [trashMode, setTrashMode] = useState(false);
   const [activeTab, setActiveTab] = useState('image');
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -965,39 +1036,47 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
   const [hoveredAssetId, setHoveredAssetId] = useState(null);
   const [projectList, setProjectList] = useState(projects);
   const [isLoading, setIsLoading] = useState(false);
-  const [notice, setNotice] = useState(null);
+  const [floatingToasts, setFloatingToasts] = useState([]);
   const [renameProject, setRenameProject] = useState(null);
   const [renameProjectName, setRenameProjectName] = useState('');
   const [deleteProject, setDeleteProject] = useState(null);
+  const [deleteDialog, setDeleteDialog] = useState(null);
   const [downloadingProjectId, setDownloadingProjectId] = useState(null);
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
   const [busyAssetId, setBusyAssetId] = useState(null);
-  const noticeTimerRef = useRef(null);
+  const toastTimersRef = useRef(new Map());
 
   useEffect(() => {
     setProjectList(projects);
   }, [projects]);
 
   useEffect(() => () => {
-    if (noticeTimerRef.current) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
+    toastTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    toastTimersRef.current.clear();
   }, []);
 
   const pushNotice = (message, tone = 'info') => {
-    setNotice({ message, tone });
-    if (noticeTimerRef.current) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setNotice(null);
-      noticeTimerRef.current = null;
+    const type = tone === 'error' ? 'error' : tone === 'info' ? 'info' : 'success';
+    pushFloatingToast(message, type);
+  };
+
+  const pushFloatingToast = (message, type = 'success') => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setFloatingToasts((prev) => [...prev, { id, type, message }]);
+    const timerId = window.setTimeout(() => {
+      setFloatingToasts((prev) => prev.filter((toast) => toast.id !== id));
+      toastTimersRef.current.delete(id);
     }, 2500);
+    toastTimersRef.current.set(id, timerId);
   };
 
   const loadProjectAssets = async () => {
     setIsLoading(true);
     try {
       const filters = { scope: 'project' };
+      if (trashMode) {
+        filters.deleted_only = true;
+      }
       if (selectedProjectId !== 'all' && selectedProjectId !== 'unlinked') {
         filters.project_id = selectedProjectId;
       }
@@ -1027,7 +1106,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
   const loadCreativeAssets = async () => {
     setIsLoading(true);
     try {
-      const payload = await apiGetCreativeAssets();
+      const payload = trashMode ? await apiGetCreativeTrashAssets() : await apiGetCreativeAssets();
       setCreativeAssets({
         images: (payload.images || []).map((item) => ({ ...item, sourceKind: 'creative', creativeType: 'image' })),
         videos: (payload.videos || []).map((item) => ({ ...item, sourceKind: 'creative', creativeType: 'video' })),
@@ -1046,13 +1125,13 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
     if (viewMode === 'project') {
       loadProjectAssets();
     }
-  }, [viewMode, activeTab, search, selectedProjectId]);
+  }, [viewMode, activeTab, search, selectedProjectId, trashMode]);
 
   useEffect(() => {
     if (viewMode === 'creative') {
       loadCreativeAssets();
     }
-  }, [viewMode]);
+  }, [viewMode, trashMode]);
 
   const visibleAssets = useMemo(() => {
     if (viewMode === 'project') {
@@ -1079,17 +1158,22 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
   const groupedCreativeAssets = useMemo(() => {
     if (viewMode !== 'creative') return null;
     return visibleAssets.reduce((groups, asset) => {
-      const key = getCreativeTimeGroup(asset.createdAt);
+      const key = getCreativeTimeGroup(trashMode ? asset.deletedAt : asset.createdAt);
       if (!groups[key]) groups[key] = [];
       groups[key].push(asset);
       return groups;
     }, {});
-  }, [viewMode, visibleAssets]);
+  }, [viewMode, visibleAssets, trashMode]);
 
   const selectedVisibleIds = useMemo(() => {
     const validIds = new Set(visibleAssets.map((asset) => asset.id));
     return new Set(Array.from(selectedIds).filter((id) => validIds.has(id)));
   }, [selectedIds, visibleAssets]);
+
+  const selectedVisibleAssets = useMemo(
+    () => visibleAssets.filter((asset) => selectedVisibleIds.has(asset.id)),
+    [selectedVisibleIds, visibleAssets],
+  );
 
   const selectedProject = useMemo(
     () => (selectedProjectId === 'unlinked'
@@ -1117,12 +1201,21 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
 
   const handleViewModeChange = (mode) => {
     setViewMode(mode);
+    setTrashMode(false);
     setActiveTab('image');
     setSearch('');
     setBatchMode(false);
     setSelectedIds(new Set());
     setFavoritesOnly(false);
     setSelectedProjectId('all');
+    setDetailAsset(null);
+    setHoveredAssetId(null);
+  };
+
+  const handleTrashModeToggle = () => {
+    setTrashMode((prev) => !prev);
+    setBatchMode(false);
+    setSelectedIds(new Set());
     setDetailAsset(null);
     setHoveredAssetId(null);
   };
@@ -1141,10 +1234,10 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
       )));
 
       syncDetailAsset({ ...asset, starred: !asset.starred });
-      pushNotice(asset.starred ? '已取消收藏' : '已收藏', 'success');
+      pushFloatingToast(asset.starred ? '已取消收藏' : '已收藏', 'success');
     } catch (error) {
       console.error('收藏操作失败', error);
-      pushNotice(error?.message || '收藏操作失败', 'error');
+      pushFloatingToast(error?.message || '收藏操作失败', 'error');
     } finally {
       setBusyAssetId(null);
     }
@@ -1188,7 +1281,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
         return next;
       });
       setDetailAsset((prev) => (prev?.id === asset.id ? null : prev));
-      pushNotice('已删除', 'success');
+      pushNotice('已移入回收站', 'success');
     } catch (error) {
       console.error('删除资产失败', error);
       pushNotice(error?.message || '删除资产失败', 'error');
@@ -1211,17 +1304,94 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
       updateAssetCollection((items) => items.filter((item) => !selectedVisibleIds.has(item.id)));
       setSelectedIds(new Set());
       setBatchMode(false);
-      pushNotice('批量删除成功', 'success');
+      pushNotice('已移入回收站', 'success');
     } catch (error) {
       console.error('批量删除失败', error);
       pushNotice(error?.message || '批量删除失败', 'error');
     }
   };
 
+  const handleRestoreAsset = async (asset) => {
+    try {
+      setBusyAssetId(asset.id);
+      await apiRestoreAsset(asset.id);
+      updateAssetCollection((items) => items.filter((item) => item.id !== asset.id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(asset.id);
+        return next;
+      });
+      setDetailAsset((prev) => (prev?.id === asset.id ? null : prev));
+      pushNotice('资产已恢复', 'success');
+    } catch (error) {
+      console.error('恢复资产失败', error);
+      pushNotice(error?.message || '恢复资产失败', 'error');
+    } finally {
+      setBusyAssetId(null);
+    }
+  };
+
+  const handleBatchRestore = async () => {
+    const ids = Array.from(selectedVisibleIds);
+    if (!ids.length) return;
+
+    try {
+      await apiBatchRestoreAssets(ids);
+      updateAssetCollection((items) => items.filter((item) => !selectedVisibleIds.has(item.id)));
+      setSelectedIds(new Set());
+      setBatchMode(false);
+      pushNotice('已恢复所选资产', 'success');
+    } catch (error) {
+      console.error('批量恢复失败', error);
+      pushNotice(error?.message || '批量恢复失败', 'error');
+    }
+  };
+
+  const handleBatchDownload = async () => {
+    const ids = Array.from(selectedVisibleIds);
+    if (!ids.length || isBatchDownloading) return;
+
+    try {
+      setIsBatchDownloading(true);
+      if (trashMode || viewMode === 'project') {
+        const downloadableAssets = selectedVisibleAssets.filter((asset) => asset.id);
+        if (!downloadableAssets.length) {
+          throw new Error('选中的资产暂无可下载文件');
+        }
+
+        for (const asset of downloadableAssets) {
+          // Sequential downloads avoid triggering too many browser download requests at once.
+          // eslint-disable-next-line no-await-in-loop
+          await apiDownloadAsset(asset.id, buildDownloadFileName(asset, asset.name || 'asset'), {
+            preferOriginal: asset.sourceKind === 'project',
+          });
+        }
+      } else {
+        const type = activeTab === 'audio' ? 'dubbing' : activeTab;
+        await apiBatchDownloadCreativeAssets(type, ids, `${type}_assets`);
+      }
+      pushNotice('已开始批量下载', 'success');
+    } catch (error) {
+      console.error('批量下载失败', error);
+      pushNotice(error?.message || '批量下载失败', 'error');
+    } finally {
+      setIsBatchDownloading(false);
+    }
+  };
+
   const handleDownloadAsset = async (asset) => {
     try {
+      if (trashMode) {
+        await apiDownloadAsset(asset.id, buildDownloadFileName(asset, asset.name || 'asset'), {
+          preferOriginal: asset.sourceKind === 'project',
+        });
+        pushNotice('已开始下载', 'success');
+        return;
+      }
       if (asset.sourceKind === 'project') {
-        await apiDownloadByUrl(asset.url, buildDownloadFileName(asset, asset.name || 'asset'));
+        await apiDownloadAsset(asset.id, buildDownloadFileName(asset, asset.name || 'asset'), {
+          preferOriginal: true,
+        });
       } else {
         await apiDownloadCreativeAsset(asset.creativeType, asset.id, asset.name || 'asset');
       }
@@ -1333,17 +1503,44 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
     }
   };
 
+  const requestDeleteAsset = (asset) => {
+    setDeleteDialog({
+      mode: 'single',
+      asset,
+      title: '确认移入回收站',
+      description: `删除“${asset.name}”后可在回收站中恢复，确认继续吗？`,
+      confirmLabel: '移入回收站',
+    });
+  };
+
+  const requestBatchDelete = () => {
+    if (!selectedVisibleIds.size) return;
+    setDeleteDialog({
+      mode: 'batch',
+      title: '确认批量移入回收站',
+      description: `将选中的 ${selectedVisibleIds.size} 个资产移入回收站后，仍可在回收站中恢复。`,
+      confirmLabel: '移入回收站',
+    });
+  };
+
+  const confirmDeleteDialog = async () => {
+    const dialog = deleteDialog;
+    setDeleteDialog(null);
+    if (!dialog) return;
+    if (dialog.mode === 'single' && dialog.asset) {
+      await handleDeleteAsset(dialog.asset);
+      return;
+    }
+    await handleBatchDelete();
+  };
+
   return (
     <div className="flex h-full flex-1 flex-col overflow-hidden pb-6 pr-6">
+      <FloatingToast toasts={floatingToasts} />
       <div className="flex h-full flex-1 flex-col overflow-hidden rounded-large border border-white-10 bg-neutral-200 px-[24px] py-[20px]">
         <div className="mb-[20px] flex items-center justify-between gap-[16px]">
           <ModuleSwitch viewMode={viewMode} onChange={handleViewModeChange} />
         </div>
-
-        <div className="mb-[16px]">
-          <NoticeBar notice={notice} />
-        </div>
-
         {viewMode === 'project' ? (
           <div className="flex min-h-0 flex-1 flex-col gap-[20px] lg:flex-row lg:items-start">
             <ProjectSidebar
@@ -1370,6 +1567,10 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                 <div className="flex flex-wrap items-center gap-[12px]">
                   <TabsRow tabs={CATEGORY_TABS} activeTab={activeTab} onChange={setActiveTab} />
                   <div className="flex-1" />
+                  <ActionButton onClick={handleTrashModeToggle}>
+                    <TrashIcon color="currentColor" />
+                    {trashMode ? '返回资产库' : '回收站'}
+                  </ActionButton>
                   <SearchField value={search} onChange={setSearch} />
                   <BatchToolbar
                     batchMode={batchMode}
@@ -1377,7 +1578,11 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                     allSelected={visibleAssets.length > 0 && selectedVisibleIds.size === visibleAssets.length}
                     onEnterBatch={() => setBatchMode(true)}
                     onSelectAll={() => setSelectedIds(new Set(visibleAssets.map((asset) => asset.id)))}
-                    onDelete={handleBatchDelete}
+                    onDownload={handleBatchDownload}
+                    onDelete={trashMode ? handleBatchRestore : requestBatchDelete}
+                    actionLabel={trashMode ? '恢复' : '删除'}
+                    actionDanger={!trashMode}
+                    downloading={isBatchDownloading}
                     onCancel={() => {
                       setBatchMode(false);
                       setSelectedIds(new Set());
@@ -1396,6 +1601,8 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                   description={
                     search
                       ? '未找到匹配的资产'
+                      : trashMode
+                        ? '回收站里暂时还没有这类资产'
                       : selectedProjectId === 'unlinked'
                         ? '当前还没有未关联项目的资产'
                         : selectedProject
@@ -1413,6 +1620,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                       selected={selectedVisibleIds.has(asset.id)}
                       hovered={hoveredAssetId === asset.id}
                       projectMode
+                      trashMode={trashMode}
                       onHover={() => setHoveredAssetId(asset.id)}
                       onLeave={() => setHoveredAssetId(null)}
                       onSelect={() => {
@@ -1426,7 +1634,8 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                       onOpenDetail={() => setDetailAsset(asset)}
                       onToggleStar={() => handleToggleStar(asset)}
                       onTogglePrimary={() => handleTogglePrimary(asset)}
-                      onDelete={() => handleDeleteAsset(asset)}
+                      onDelete={() => requestDeleteAsset(asset)}
+                      onRestore={() => handleRestoreAsset(asset)}
                     />
                   ))}
                 </div>
@@ -1449,6 +1658,10 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
               </label>
 
               <div className="flex-1" />
+              <ActionButton onClick={handleTrashModeToggle}>
+                <TrashIcon color="currentColor" />
+                {trashMode ? '返回资产库' : '回收站'}
+              </ActionButton>
               <SearchField value={search} onChange={setSearch} />
               <BatchToolbar
                 batchMode={batchMode}
@@ -1456,7 +1669,11 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                 allSelected={visibleAssets.length > 0 && selectedVisibleIds.size === visibleAssets.length}
                 onEnterBatch={() => setBatchMode(true)}
                 onSelectAll={() => setSelectedIds(new Set(visibleAssets.map((asset) => asset.id)))}
-                onDelete={handleBatchDelete}
+                onDownload={handleBatchDownload}
+                onDelete={trashMode ? handleBatchRestore : requestBatchDelete}
+                actionLabel={trashMode ? '恢复' : '删除'}
+                actionDanger={!trashMode}
+                downloading={isBatchDownloading}
                 onCancel={() => {
                   setBatchMode(false);
                   setSelectedIds(new Set());
@@ -1471,7 +1688,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
             ) : visibleAssets.length === 0 ? (
               <EmptyState
                 title="暂无资产"
-                description={search ? '未找到匹配的资产' : favoritesOnly ? '当前分类下还没有收藏的资产' : '创作功能生成的结果会自动沉淀到这里'}
+                description={search ? '未找到匹配的资产' : trashMode ? '回收站里暂时还没有这类创作资产' : favoritesOnly ? '当前分类下还没有收藏的资产' : '创作功能生成的结果会自动沉淀到这里'}
               />
             ) : (
               <div className="min-h-0 flex-1 overflow-y-auto pr-[2px]">
@@ -1490,6 +1707,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                             selected={selectedVisibleIds.has(asset.id)}
                             hovered={hoveredAssetId === asset.id}
                             projectMode={false}
+                            trashMode={trashMode}
                             onHover={() => setHoveredAssetId(asset.id)}
                             onLeave={() => setHoveredAssetId(null)}
                             onSelect={() => {
@@ -1503,7 +1721,8 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                             onOpenDetail={() => setDetailAsset(asset)}
                             onToggleStar={() => handleToggleStar(asset)}
                             onTogglePrimary={() => {}}
-                            onDelete={() => handleDeleteAsset(asset)}
+                            onDelete={() => requestDeleteAsset(asset)}
+                            onRestore={() => handleRestoreAsset(asset)}
                           />
                         ))}
                       </div>
@@ -1539,15 +1758,28 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
         />
       ) : null}
 
+      {deleteDialog ? (
+        <ConfirmDialog
+          title={deleteDialog.title}
+          description={deleteDialog.description}
+          confirmLabel={deleteDialog.confirmLabel}
+          danger
+          onClose={() => setDeleteDialog(null)}
+          onConfirm={confirmDeleteDialog}
+        />
+      ) : null}
+
       {detailAsset?.type === 'image' ? (
         <ImageDetailModal
           asset={detailAsset}
           busy={busyAssetId === detailAsset.id}
+          trashMode={trashMode}
           onClose={() => setDetailAsset(null)}
           onCopyPrompt={handleCopyPrompt}
           onDownload={() => handleDownloadAsset(detailAsset)}
           onToggleLike={() => handleToggleStar(detailAsset)}
-          onDelete={() => handleDeleteAsset(detailAsset)}
+          onDelete={() => requestDeleteAsset(detailAsset)}
+          onRestore={() => handleRestoreAsset(detailAsset)}
         />
       ) : null}
 
@@ -1555,12 +1787,14 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
         <AssetDetailModal
           asset={detailAsset}
           busy={busyAssetId === detailAsset.id}
+          trashMode={trashMode}
           onClose={() => setDetailAsset(null)}
           onSaveName={handleSaveAssetName}
           onSaveDescription={handleSaveAssetDescription}
           onDownload={() => handleDownloadAsset(detailAsset)}
           onToggleLike={() => handleToggleStar(detailAsset)}
-          onDelete={() => handleDeleteAsset(detailAsset)}
+          onDelete={() => requestDeleteAsset(detailAsset)}
+          onRestore={() => handleRestoreAsset(detailAsset)}
         />
       ) : null}
     </div>

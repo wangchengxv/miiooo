@@ -23,6 +23,7 @@ from app.models.notification import Notification
 from app.models.project import Project
 from app.models.user import User
 from app.models.video_clip import VideoClip
+from app.services.asset_recycle import apply_asset_visibility, mark_asset_deleted
 from app.services.image_gen import image_gen_service
 from app.services.model_capabilities import resolve_user_model, validate_image_request
 from app.services.media_storage import (
@@ -420,11 +421,13 @@ async def _get_workbench_image_asset(
 ) -> Asset:
     await _get_project(project_id, user, db)
     result = await db.execute(
-        select(Asset).where(
-            Asset.id == UUID(asset_id),
-            Asset.user_id == user.id,
-            Asset.project_id == UUID(project_id),
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id == UUID(asset_id),
+                Asset.user_id == user.id,
+                Asset.project_id == UUID(project_id),
+                Asset.asset_type == "image",
+            )
         )
     )
     asset = result.scalar_one_or_none()
@@ -841,11 +844,13 @@ async def list_workbench_images(
     requested_sources = _normalize_requested_image_sources(sources)
 
     result = await db.execute(
-        select(Asset)
-        .where(
-            Asset.user_id == user.id,
-            Asset.project_id == UUID(project_id),
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset)
+            .where(
+                Asset.user_id == user.id,
+                Asset.project_id == UUID(project_id),
+                Asset.asset_type == "image",
+            )
         )
         .order_by(Asset.created_at.desc())
     )
@@ -1043,18 +1048,19 @@ async def batch_delete_workbench_images(
     deleted_count = 0
     for asset_id in asset_ids:
         result = await db.execute(
-            select(Asset).where(
-                Asset.id == UUID(asset_id),
-                Asset.user_id == user.id,
-                Asset.project_id == UUID(project_id),
-                Asset.asset_type == "image",
+            apply_asset_visibility(
+                select(Asset).where(
+                    Asset.id == UUID(asset_id),
+                    Asset.user_id == user.id,
+                    Asset.project_id == UUID(project_id),
+                    Asset.asset_type == "image",
+                )
             )
         )
         asset = result.scalar_one_or_none()
         if asset and _is_workbench_managed_image(asset):
-            await _delete_asset_files_if_orphan(asset, db)
-            await db.delete(asset)
-            deleted_count += 1
+            if mark_asset_deleted(asset):
+                deleted_count += 1
 
     await db.commit()
     return WorkbenchImageDeleteResponse(
@@ -1174,8 +1180,7 @@ async def delete_workbench_image(
     db: AsyncSession = Depends(get_db),
 ):
     asset = await _get_workbench_image_asset(project_id, image_id, user, db)
-    await _delete_asset_files_if_orphan(asset, db)
-    await db.delete(asset)
+    mark_asset_deleted(asset)
     await db.commit()
     return WorkbenchImageDeleteResponse(
         success=True,
@@ -1240,6 +1245,7 @@ async def list_workbench_results(
         Asset.user_id == user.id,
         Asset.project_id == project_uuid,
         Asset.asset_type.in_(list(requested_types)),
+        Asset.is_deleted == False,
     )
     if category:
         asset_query = asset_query.where(Asset.category == category)

@@ -1046,18 +1046,32 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `mode`
 - `prompt`
 - `model`
+- `reference_mode`
+- `mentions`
+- `attachments`
 - `first_frame_url`
 - `last_frame_url`
+- `first_frame_asset_id`
+- `last_frame_asset_id`
 - `duration`
 - `resolution`
 - `sound_effect`
 - `reference_video_url`
 - `reference_audio_url`
+- `reference_video_asset_id`
+- `reference_audio_asset_id`
+- `reference_image_asset_ids`
 - `ratio`
 - `generate_mode`
 - `generate_audio`
 - `watermark`
 - `mentioned_subjects`
+
+说明：
+
+- 分镜视频生成现已支持与创作页一致的数字资产编排字段：`mentions / attachments / *_asset_id`
+- 前端可以在提示词中 `@` 当前参考素材，后端会在调用 Seedance 前重写成 `图片1 / 视频1 / 音频1`
+- `asset_id` 仅作为内部绑定标识，不会直接作为提示词发送给模型
 
 ### 16.11 批量下载分镜图片
 
@@ -1873,18 +1887,63 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 
 ```json
 {
-  "prompt": "少女站在海边，镜头缓慢推进",
+  "prompt": "以@女主海报作为首帧，镜头运动参考@骑行第一视角视频，背景音乐使用@海风BGM",
   "model": "doubao-seedance-2.0",
-  "reference_mode": "none",
-  "ratio": "9:16",
-  "resolution": "720p",
+  "reference_mode": "full",
+  "ratio": "16:9",
+  "resolution": "720P",
   "duration": 5,
-  "with_audio": false,
-  "attachments": [],
-  "first_frame_url": null,
+  "with_audio": true,
+  "mentions": [
+    {
+      "asset_id": "ast_img_001",
+      "asset_type": "image",
+      "asset_name": "女主海报",
+      "display_text": "@女主海报",
+      "intended_role": "first_frame"
+    },
+    {
+      "asset_id": "ast_vid_001",
+      "asset_type": "video",
+      "asset_name": "骑行第一视角视频",
+      "display_text": "@骑行第一视角视频",
+      "intended_role": "reference_video"
+    }
+  ],
+  "attachments": [
+    {
+      "asset_id": "ast_img_001",
+      "asset_type": "image",
+      "asset_name": "女主海报",
+      "url": "https://example.com/uploads/ref-image.png",
+      "role": "first_frame",
+      "source": "user_upload"
+    },
+    {
+      "asset_id": "ast_vid_001",
+      "asset_type": "video",
+      "asset_name": "骑行第一视角视频",
+      "url": "https://example.com/uploads/ref-video.mp4",
+      "role": "reference_video",
+      "source": "project_asset"
+    },
+    {
+      "asset_id": "ast_aud_001",
+      "asset_type": "audio",
+      "asset_name": "海风BGM",
+      "url": "https://example.com/uploads/ref-audio.mp3",
+      "role": "reference_audio",
+      "source": "project_asset"
+    }
+  ],
+  "first_frame_asset_id": "ast_img_001",
+  "reference_video_asset_id": "ast_vid_001",
+  "reference_audio_asset_id": "ast_aud_001",
+  "reference_image_asset_ids": ["ast_img_002"],
+  "first_frame_url": "https://example.com/uploads/ref-image.png",
   "last_frame_url": null,
-  "reference_video_url": null,
-  "reference_audio_url": null
+  "reference_video_url": "https://example.com/uploads/ref-video.mp4",
+  "reference_audio_url": "https://example.com/uploads/ref-audio.mp3"
 }
 ```
 
@@ -1892,6 +1951,10 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 
 - 返回任务对象
 - 通过视频任务状态接口轮询
+- `mentions` 用于记录产品层 `@素材` 引用关系
+- `attachments` 用于声明本次请求实际入模的素材池，后端会结合既有 URL 字段统一编排
+- `first_frame_asset_id / reference_*_asset_id / reference_image_asset_ids` 为强语义绑定字段，优先级高于自然语言推断
+- `asset_id` 不会直接发给豆包模型，后端会根据最终入模顺序把提示词重写为 `图片1 / 视频1 / 音频1`
 
 #### 28.5.3 轮询视频任务
 

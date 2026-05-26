@@ -1,23 +1,56 @@
-import { useState, useRef, useEffect } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import BatchGenerateModal from '../components/BatchGenerateModal';
 import AssetPickerModal from '../components/AssetPickerModal';
 import {
   apiBatchGenerate,
+  apiBindSubjectReferenceImages,
   apiCreateSubject,
   apiDownloadSubjectImage,
   apiDeleteSubject,
   apiGenerateSubjectImage,
   apiGetEpisodes,
+  apiGetSubjectDetail,
   apiGetModels,
   apiGetSubjectImages,
   apiGetSubjects,
   apiGetVoices,
   apiSetPrimarySubjectImage,
+  apiUploadSubjectReferenceImage,
   apiUpdateSubject,
 } from '../api/subject';
+import {
+  buildImageCapabilityCorrectionMessage,
+  resolveImageSelection,
+} from '../api/modelCapabilities';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba PuHuiTi 2.0',system-ui,sans-serif";
+const DEFAULT_SUBJECT_NAME = {
+  char: '未命名角色',
+  scene: '未命名场景',
+  prop: '未命名道具',
+};
+
+function getDefaultSubjectName(type, subjects = []) {
+  const baseName = DEFAULT_SUBJECT_NAME[type] || '未命名主体';
+  const existingNames = new Set(
+    subjects
+      .map((subject) => subject?.name?.trim())
+      .filter(Boolean),
+  );
+
+  if (!existingNames.has(baseName)) {
+    return baseName;
+  }
+
+  let index = 2;
+  while (existingNames.has(`${baseName}${index}`)) {
+    index += 1;
+  }
+
+  return `${baseName}${index}`;
+}
 
 // ── Ghost button (添加角色 / 批量生成角色) ─────────────────────────────────
 
@@ -1081,7 +1114,11 @@ function ImageItem({ settled, imageUrl, onView, onSettledChange, onDownload }) {
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      onClick={() => onSettledChange?.(!settled)}
+      onClick={() => {
+        if (imageUrl) {
+          onView?.(imageUrl);
+        }
+      }}
       style={{
         height: '144px', borderRadius: '6px', flexShrink: 0,
         border: `1px solid ${borderColor}`,
@@ -1153,12 +1190,13 @@ function RadioOption({ label, checked, onChange }) {
   );
 }
 
-function RefImageItem({ url, onRemove }) {
+function RefImageItem({ url, onRemove, onView }) {
   const [hovered, setHovered] = useState(false);
   return (
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onClick={() => onView?.(url)}
       style={{
         width: '120px', height: '120px', borderRadius: '8px', overflow: 'hidden', position: 'relative', flexShrink: 0,
         border: `1px solid ${hovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)'}`,
@@ -1208,23 +1246,85 @@ function RefImageUploadCard({ onLocalUpload, onAssetPick }) {
   );
 }
 
-function RefImageField({ maxImages }) {
+function RefImageField({ projectId, subjectId, maxImages }) {
   const fileInputRef = useRef(null);
   const [refImages, setRefImages] = useState([]);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [viewImageUrl, setViewImageUrl] = useState(null);
 
   const hasLimit = Number.isFinite(maxImages);
   const canAddMore = hasLimit ? refImages.length < maxImages : true;
 
-  const handleFile = (file) => {
-    const url = URL.createObjectURL(file);
-    setRefImages((prev) => {
-      const next = [...prev, url];
-      return hasLimit ? next.slice(0, maxImages) : next;
-    });
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!projectId || !subjectId) {
+      setRefImages([]);
+      return undefined;
+    }
+
+    apiGetSubjectDetail(projectId, subjectId)
+      .then((detail) => {
+        if (cancelled) return;
+        const next = (detail.referenceImages || [])
+          .map((image) => image.fileUrl)
+          .filter(Boolean);
+        setRefImages(hasLimit ? next.slice(0, maxImages) : next);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRefImages([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, subjectId, hasLimit, maxImages]);
+
+  const handleFile = async (file) => {
+    if (!file) return;
+
+    if (!projectId || !subjectId) {
+      const url = URL.createObjectURL(file);
+      setRefImages((prev) => {
+        const next = [...prev, url];
+        return hasLimit ? next.slice(0, maxImages) : next;
+      });
+      return;
+    }
+
+    try {
+      const uploaded = await apiUploadSubjectReferenceImage(projectId, subjectId, file);
+      if (!uploaded.fileUrl) return;
+      setRefImages((prev) => {
+        const deduped = [...prev.filter((item) => item !== uploaded.fileUrl), uploaded.fileUrl];
+        return hasLimit ? deduped.slice(0, maxImages) : deduped;
+      });
+    } catch (_error) {
+      // Keep the current list unchanged when upload fails.
+    }
   };
 
-  const handleAssetConfirm = (assets) => {
+  const handleAssetConfirm = async (assets) => {
+    const pickedAssetIds = (assets || []).map((asset) => asset?.id).filter(Boolean);
+
+    if (projectId && subjectId && pickedAssetIds.length > 0) {
+      try {
+        const boundImages = await apiBindSubjectReferenceImages(
+          projectId,
+          subjectId,
+          pickedAssetIds,
+          pickedAssetIds[0],
+        );
+        const next = boundImages.map((image) => image.fileUrl).filter(Boolean);
+        setRefImages(hasLimit ? next.slice(0, maxImages) : next);
+        return;
+      } catch (_error) {
+        // Fall back to local URLs below if binding fails unexpectedly.
+      }
+    }
+
     const pickedUrls = (assets || []).map((asset) => asset?.url).filter(Boolean);
     if (!pickedUrls.length) return;
     setRefImages((prev) => {
@@ -1235,6 +1335,7 @@ function RefImageField({ maxImages }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <ImageViewModal open={!!viewImageUrl} imageUrl={viewImageUrl} onClose={() => setViewImageUrl(null)} />
       <AssetPickerModal
         accept="image"
         open={assetPickerOpen}
@@ -1259,6 +1360,7 @@ function RefImageField({ maxImages }) {
           <RefImageItem
             key={url + i}
             url={url}
+            onView={setViewImageUrl}
             onRemove={() => setRefImages((prev) => prev.filter((_, idx) => idx !== i))}
           />
         ))}
@@ -1325,6 +1427,20 @@ function EditSubjectPanel({
     }
   }, [modelOptions, selectedModel]);
 
+  const currentImageModel = useMemo(
+    () => modelOptions.find((option) => option.value === selectedModel) || null,
+    [modelOptions, selectedModel],
+  );
+  const imageSelection = useMemo(
+    () => resolveImageSelection(currentImageModel, {
+      ratio: selectedRatio,
+      resolution: selectedQuality,
+      count: '1',
+      referenceCount: 0,
+    }),
+    [currentImageModel, selectedRatio, selectedQuality],
+  );
+
   useEffect(() => {
     let cancelled = false;
 
@@ -1363,6 +1479,68 @@ function EditSubjectPanel({
     transition: 'background 100ms, border-color 100ms',
   });
   const canGenerate = Boolean(selectedModel && selectedRatio && selectedQuality && genMode);
+
+  function syncSelection(resolved) {
+    if (!resolved) return;
+    if (resolved.nextRatio !== selectedRatio) {
+      setSelectedRatio(resolved.nextRatio || '');
+    }
+    if (resolved.nextResolution !== selectedQuality) {
+      setSelectedQuality(resolved.nextResolution || '');
+    }
+  }
+
+  function handleModelSelect(nextModel) {
+    if (nextModel === selectedModel) {
+      setModelOpen(false);
+      return;
+    }
+    const nextModelOption = modelOptions.find((option) => option.value === nextModel);
+    if (!nextModelOption) {
+      setSelectedModel(nextModel);
+      setModelOpen(false);
+      return;
+    }
+
+    const resolved = resolveImageSelection(nextModelOption, {
+      ratio: selectedRatio,
+      resolution: selectedQuality,
+      count: '1',
+      referenceCount: 0,
+    });
+    if (resolved.changed) {
+      const confirmed = window.confirm(
+        buildImageCapabilityCorrectionMessage(
+          nextModelOption.label || nextModelOption.name || nextModelOption.value,
+          { ratio: selectedRatio, resolution: selectedQuality, count: '1' },
+          resolved,
+          resolved.reasons,
+        ),
+      );
+      if (!confirmed) {
+        setModelOpen(false);
+        return;
+      }
+    }
+
+    setSelectedModel(nextModel);
+    setModelOpen(false);
+    syncSelection(resolved);
+  }
+
+  function handleRatioSelect(nextRatio) {
+    const resolved = resolveImageSelection(currentImageModel, {
+      ratio: nextRatio,
+      resolution: selectedQuality,
+      count: '1',
+      referenceCount: 0,
+    });
+    setSelectedRatio(resolved.nextRatio || nextRatio);
+    if (resolved.nextResolution !== selectedQuality) {
+      setSelectedQuality(resolved.nextResolution || '');
+    }
+    setRatioOpen(false);
+  }
 
   return (
     <div
@@ -1491,7 +1669,7 @@ function EditSubjectPanel({
                 {modelOptions.map((opt) => (
                   <div
                     key={opt.value}
-                    onClick={() => { setSelectedModel(opt.value); setModelOpen(false); }}
+                    onClick={() => handleModelSelect(opt.value)}
                     style={{
                       padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontFamily: FONT, fontSize: '14px', lineHeight: '18px',
                       color: selectedModel === opt.value ? '#2DC3E1' : '#FFFFFFCC',
@@ -1522,10 +1700,10 @@ function EditSubjectPanel({
             </div>
             {ratioOpen && (
               <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, background: '#1D1E1E', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '4px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
-                {['1:1', '2:1', '16:9', '4:3', '3:4', '9:16'].map((opt) => (
+                {imageSelection.allowedRatios.map((opt) => (
                   <div
                     key={opt}
-                    onClick={() => { setSelectedRatio(opt); setRatioOpen(false); }}
+                    onClick={() => handleRatioSelect(opt)}
                     style={{
                       padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontFamily: FONT, fontSize: '14px', lineHeight: '18px',
                       color: selectedRatio === opt ? '#2DC3E1' : '#FFFFFFCC',
@@ -1556,7 +1734,7 @@ function EditSubjectPanel({
             </div>
             {qualityOpen && (
               <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, background: '#1D1E1E', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '4px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
-                {['720P', '1K', '2K', '4K'].map((opt) => (
+                {imageSelection.allowedResolutions.map((opt) => (
                   <div
                     key={opt}
                     onClick={() => { setSelectedQuality(opt); setQualityOpen(false); }}
@@ -1577,7 +1755,7 @@ function EditSubjectPanel({
           </div>
 
           {/* ref image */}
-          <RefImageField />
+          <RefImageField projectId={projectId} subjectId={char.id} />
 
           {/* generation mode radio */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1757,6 +1935,7 @@ export default function SubjectPage({
   const [charVoices, setCharVoices] = useState({});
   const [modelOptions, setModelOptions] = useState([]);
   const [voiceOptions, setVoiceOptions] = useState([]);
+  const [toast, setToast] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1904,23 +2083,35 @@ export default function SubjectPage({
     prop: props.length,
   };
 
+  function showToast(msg, type = 'success') {
+    setToast({ msg, type });
+    window.setTimeout(() => setToast(null), 2500);
+  }
+
   const handleAdd = async () => {
     if (!projectId) return;
 
-    const createdSubject = await apiCreateSubject(projectId, activeTab, {
-      episodeId: activeEpisode || null,
-      isGlobal: !activeEpisode,
-    });
+    const currentList = activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props;
 
-    if (activeTab === 'char') {
-      setChars((prev) => [...prev, createdSubject]);
-      setSelectedChar(createdSubject);
-    } else if (activeTab === 'scene') {
-      setScenes((prev) => [...prev, createdSubject]);
-      setSelectedScene(createdSubject);
-    } else if (activeTab === 'prop') {
-      setProps((prev) => [...prev, createdSubject]);
-      setSelectedProp(createdSubject);
+    try {
+      const createdSubject = await apiCreateSubject(projectId, activeTab, {
+        name: getDefaultSubjectName(activeTab, currentList),
+        episodeId: activeEpisode || null,
+        isGlobal: !activeEpisode,
+      });
+
+      if (activeTab === 'char') {
+        setChars((prev) => [...prev, createdSubject]);
+        setSelectedChar(createdSubject);
+      } else if (activeTab === 'scene') {
+        setScenes((prev) => [...prev, createdSubject]);
+        setSelectedScene(createdSubject);
+      } else if (activeTab === 'prop') {
+        setProps((prev) => [...prev, createdSubject]);
+        setSelectedProp(createdSubject);
+      }
+    } catch (error) {
+      showToast(error?.message || `新增${TABS.find((tab) => tab.key === activeTab)?.label ?? '主体'}失败`, 'warning');
     }
   };
 
@@ -1931,34 +2122,42 @@ export default function SubjectPage({
   async function handleDeleteSubject(type, subject) {
     if (!projectId || !subject?.id) return;
 
-    await apiDeleteSubject(projectId, subject.id);
+    try {
+      await apiDeleteSubject(projectId, subject.id);
 
-    if (type === 'char') {
-      setChars((prev) => removeSubject(prev, subject.id));
-      if (selectedChar?.id === subject.id) setSelectedChar(null);
-    } else if (type === 'scene') {
-      setScenes((prev) => removeSubject(prev, subject.id));
-      if (selectedScene?.id === subject.id) setSelectedScene(null);
-    } else if (type === 'prop') {
-      setProps((prev) => removeSubject(prev, subject.id));
-      if (selectedProp?.id === subject.id) setSelectedProp(null);
+      if (type === 'char') {
+        setChars((prev) => removeSubject(prev, subject.id));
+        if (selectedChar?.id === subject.id) setSelectedChar(null);
+      } else if (type === 'scene') {
+        setScenes((prev) => removeSubject(prev, subject.id));
+        if (selectedScene?.id === subject.id) setSelectedScene(null);
+      } else if (type === 'prop') {
+        setProps((prev) => removeSubject(prev, subject.id));
+        if (selectedProp?.id === subject.id) setSelectedProp(null);
+      }
+    } catch (error) {
+      showToast(error?.message || '删除主体失败', 'warning');
     }
   }
 
   async function handleUpdateSubject(type, subjectId, data) {
     if (!projectId || !subjectId) return;
 
-    const updatedSubject = await apiUpdateSubject(projectId, subjectId, data);
+    try {
+      const updatedSubject = await apiUpdateSubject(projectId, subjectId, data);
 
-    if (type === 'char') {
-      setChars((prev) => upsertSubject(prev, updatedSubject));
-      if (selectedChar?.id === subjectId) setSelectedChar(updatedSubject);
-    } else if (type === 'scene') {
-      setScenes((prev) => upsertSubject(prev, updatedSubject));
-      if (selectedScene?.id === subjectId) setSelectedScene(updatedSubject);
-    } else if (type === 'prop') {
-      setProps((prev) => upsertSubject(prev, updatedSubject));
-      if (selectedProp?.id === subjectId) setSelectedProp(updatedSubject);
+      if (type === 'char') {
+        setChars((prev) => upsertSubject(prev, updatedSubject));
+        if (selectedChar?.id === subjectId) setSelectedChar(updatedSubject);
+      } else if (type === 'scene') {
+        setScenes((prev) => upsertSubject(prev, updatedSubject));
+        if (selectedScene?.id === subjectId) setSelectedScene(updatedSubject);
+      } else if (type === 'prop') {
+        setProps((prev) => upsertSubject(prev, updatedSubject));
+        if (selectedProp?.id === subjectId) setSelectedProp(updatedSubject);
+      }
+    } catch (error) {
+      showToast(error?.message || '保存主体失败', 'warning');
     }
   }
 
@@ -2104,6 +2303,39 @@ export default function SubjectPage({
           subjectIds: (activeTab === 'char' ? chars : activeTab === 'scene' ? scenes : props).map((item) => item.id),
         })}
       />
+      {toast && createPortal(
+        <div
+          style={{
+            position: 'fixed',
+            top: '25vh',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9999,
+            pointerEvents: 'none',
+            animation: 'slideUpBounce 250ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards',
+          }}
+        >
+          <div className="flex items-center gap-[8px] px-[16px] py-[8px] rounded-medium bg-toast-bg backdrop-blur-[20px]" style={{ whiteSpace: 'nowrap' }}>
+            {toast.type === 'success' && (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
+                <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#52BF92" stroke="#52BF92" strokeWidth="1.333" strokeLinejoin="round" />
+                <path d="M5.333 8L7.333 10L11.333 6" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+            {toast.type === 'warning' && (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: 0 }}>
+                <path d="M8 14.667C9.841 14.667 11.508 13.921 12.714 12.714C13.921 11.508 14.667 9.841 14.667 8C14.667 6.159 13.921 4.492 12.714 3.286C11.508 2.08 9.841 1.333 8 1.333C6.159 1.333 4.492 2.08 3.286 3.286C2.08 4.492 1.333 6.159 1.333 8C1.333 9.841 2.08 11.508 3.286 12.714C4.492 13.921 6.159 14.667 8 14.667Z" fill="#EB8B14" stroke="#EB8B14" strokeWidth="1.333" strokeLinejoin="round" />
+                <path fillRule="evenodd" clipRule="evenodd" d="M8 12.333C8.46 12.333 8.833 11.96 8.833 11.5C8.833 11.04 8.46 10.667 8 10.667C7.54 10.667 7.167 11.04 7.167 11.5C7.167 11.96 7.54 12.333 8 12.333Z" fill="#FFFFFF" />
+                <path d="M8 4V9.333" stroke="#FFFFFF" strokeWidth="1.333" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+            <span className="text-text-primary text-font-size-16 font-font-weight-regular" style={{ fontFamily: FONT }}>
+              {toast.msg}
+            </span>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

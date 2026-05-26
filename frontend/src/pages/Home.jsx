@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PulsingBorder } from '@paper-design/shaders-react';
 import bgImage from '../assets/home-bg.png';
 import { apiCreateProject, apiDeleteProject, apiGetProjects, apiUpdateProject } from '../api/project';
@@ -27,6 +27,7 @@ const ICON_STYLE = { flexShrink: '0' };
 const MAX_NOTIFICATION_ITEMS = 5;
 const CREATION_MANUAL_URL = 'https://example.com/miioo-creation-manual';
 const MENU_LINK_PLACEHOLDER_PATH = '/menu-link-placeholder.html';
+const HOME_VIEW_STATE_KEY = 'miioo_home_view_state';
 
 const MENU_LINK_ITEMS = [
   { label: '操作手册', slug: 'operation-manual' },
@@ -92,6 +93,53 @@ const NAV_ITEMS = [
     ),
   },
 ];
+
+const PERSISTABLE_ACTIVE_KEYS = new Set(['home', 'project', 'create', 'assets']);
+const PERSISTABLE_STEP_KEYS = new Set(['global', 'script', 'subject', 'storyboard', 'edit']);
+const DEFAULT_PROJECT_STEP = 'global';
+const LOCKABLE_WORKFLOW_STEPS = ['subject', 'storyboard', 'edit'];
+
+function isBrowser() {
+  return typeof window !== 'undefined';
+}
+
+function readPersistedHomeViewState() {
+  if (!isBrowser()) return null;
+
+  try {
+    const rawValue = window.localStorage.getItem(HOME_VIEW_STATE_KEY);
+    if (!rawValue) return null;
+
+    const parsed = JSON.parse(rawValue);
+    const activeKey = PERSISTABLE_ACTIVE_KEYS.has(parsed?.activeKey) ? parsed.activeKey : 'home';
+    const activeStep = PERSISTABLE_STEP_KEYS.has(parsed?.activeStep) ? parsed.activeStep : DEFAULT_PROJECT_STEP;
+    const activeProjectId = typeof parsed?.activeProjectId === 'string' ? parsed.activeProjectId : null;
+
+    return {
+      activeKey,
+      activeStep,
+      activeProjectId,
+    };
+  } catch (error) {
+    console.warn('读取首页视图缓存失败', error);
+    return null;
+  }
+}
+
+function persistHomeViewState(nextState) {
+  if (!isBrowser()) return;
+
+  try {
+    window.localStorage.setItem(HOME_VIEW_STATE_KEY, JSON.stringify(nextState));
+  } catch (error) {
+    console.warn('保存首页视图缓存失败', error);
+  }
+}
+
+function clearPersistedHomeViewState() {
+  if (!isBrowser()) return;
+  window.localStorage.removeItem(HOME_VIEW_STATE_KEY);
+}
 
 function MenuPopupItem({ label, href }) {
   const [hovered, setHovered] = useState(false);
@@ -934,19 +982,64 @@ function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, 
   );
 }
 
+function EditStepPlaceholder({ projectName }) {
+  return (
+    <div
+      style={{
+        flex: '1 1 0%',
+        overflow: 'auto',
+        padding: '0px 24px 24px 0px',
+        height: '100%',
+        boxSizing: 'border-box',
+      }}
+    >
+      <div
+        style={{
+          borderRadius: '16px',
+          padding: '24px',
+          background: '#161616',
+          border: '1px solid #FFFFFF14',
+          minHeight: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '12px',
+            textAlign: 'center',
+          }}
+        >
+          <span style={{ fontFamily: "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif", fontSize: '20px', lineHeight: '28px', color: '#FFFFFF' }}>
+            剪辑工作区
+          </span>
+          <span style={{ fontFamily: "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif", fontSize: '14px', lineHeight: '22px', color: '#FFFFFF99', maxWidth: '420px' }}>
+            {projectName ? `项目「${projectName}」已可进入剪辑步骤，后续可在此承接剪辑成片能力。` : '当前项目已可进入剪辑步骤，后续可在此承接剪辑成片能力。'}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Home({ onProjectCreated }) {
   const [activeKey, setActiveKey] = useState('home');
   const [bottomActiveKey, setBottomActiveKey] = useState(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [apiConfigOpen, setApiConfigOpen] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [isSessionHydrating, setIsSessionHydrating] = useState(true);
   const [apiConfigured, setApiConfigured] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   // TODO: 替换为真实接口 GET /projects，在 useEffect 中拉取并 setProjects
   const [projects, setProjects] = useState([]);
   const [activeProject, setActiveProject] = useState(null);
-  const [activeStep, setActiveStep] = useState('script');
+  const [activeStep, setActiveStep] = useState(DEFAULT_PROJECT_STEP);
   const [subjectInitialTab, setSubjectInitialTab] = useState('char');
   const [sharedChars, setSharedChars] = useState(null);
   const [sharedScenes, setSharedScenes] = useState(null);
@@ -957,8 +1050,7 @@ export default function Home({ onProjectCreated }) {
   const [scriptHasStarted, setScriptHasStarted] = useState(false);
   const [scriptStreamingIndex, setScriptStreamingIndex] = useState(0);
   const [episodeStatuses, setEpisodeStatuses] = useState({});
-  // Tracks which non-alwaysEnabled steps have ever had content — once unlocked, stays unlocked
-  const [unlockedSteps, setUnlockedSteps] = useState(new Set());
+  const [projectOverviewSummaries, setProjectOverviewSummaries] = useState({});
   const [currentUser, setCurrentUser] = useState({});
   const [notifications, setNotifications] = useState([]);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
@@ -966,6 +1058,20 @@ export default function Home({ onProjectCreated }) {
   const [notificationError, setNotificationError] = useState('');
   const [markAllNotificationsPending, setMarkAllNotificationsPending] = useState(false);
   const pendingLoginActionRef = useRef(null);
+  const persistedViewStateRef = useRef(readPersistedHomeViewState());
+  const activeProjectOverviewSummary = useMemo(() => {
+    if (!activeProject?.id) return null;
+    return projectOverviewSummaries[activeProject.id] || null;
+  }, [activeProject?.id, projectOverviewSummaries]);
+  const unlockedSteps = useMemo(() => {
+    const characterCount = Array.isArray(sharedChars) ? sharedChars.length : (activeProjectOverviewSummary?.characterCount || 0);
+    const sceneCount = Array.isArray(sharedScenes) ? sharedScenes.length : (activeProjectOverviewSummary?.sceneCount || 0);
+    const propCount = Array.isArray(sharedProps) ? sharedProps.length : (activeProjectOverviewSummary?.propCount || 0);
+    const episodeCount = scriptEpisodes.length || activeProjectOverviewSummary?.episodeCount || 0;
+    const hasProjectWorkflowContent = [characterCount, sceneCount, propCount, episodeCount].some((count) => Number(count) > 0);
+
+    return new Set(hasProjectWorkflowContent ? LOCKABLE_WORKFLOW_STEPS : []);
+  }, [activeProjectOverviewSummary, sharedChars, sharedScenes, sharedProps, scriptEpisodes]);
 
   const loadProjects = async () => {
     try {
@@ -1018,6 +1124,33 @@ export default function Home({ onProjectCreated }) {
     pendingAction?.();
   };
 
+  const restorePersistedViewState = (nextProjects = []) => {
+    const persistedState = persistedViewStateRef.current;
+    if (!persistedState) return;
+
+    const nextActiveKey = persistedState.activeKey || 'home';
+    setActiveKey(nextActiveKey);
+
+    if (nextActiveKey !== 'project') {
+      setActiveProject(null);
+      return;
+    }
+
+    const matchedProject = nextProjects.find((project) => project.id === persistedState.activeProjectId) || null;
+    setActiveProject(matchedProject);
+    if (matchedProject) {
+      setActiveStep(persistedState.activeStep || DEFAULT_PROJECT_STEP);
+    }
+  };
+
+  const openProjectOverview = (project) => {
+    if (!project) return;
+    setSubjectInitialTab('char');
+    setScriptSelectedEpisodeId(null);
+    setActiveStep(DEFAULT_PROJECT_STEP);
+    setActiveProject(project);
+  };
+
   const navigateToPrimaryPage = (key) => {
     setActiveKey(key);
     setActiveProject(null);
@@ -1042,11 +1175,16 @@ export default function Home({ onProjectCreated }) {
 
   useEffect(() => {
     const initializeHome = async () => {
-      const user = await hydrateSession();
-      if (user) {
-        await loadProjects();
-      } else {
-        setProjects([]);
+      try {
+        const user = await hydrateSession();
+        if (user) {
+          const nextProjects = await loadProjects();
+          restorePersistedViewState(nextProjects);
+        } else {
+          setProjects([]);
+        }
+      } finally {
+        setIsSessionHydrating(false);
       }
     };
 
@@ -1087,6 +1225,7 @@ export default function Home({ onProjectCreated }) {
 
   const handleLogout = () => {
     setIsLoggedIn(false);
+    setIsSessionHydrating(false);
     setCurrentUser({});
     setNotifications([]);
     setNotificationUnreadCount(0);
@@ -1099,6 +1238,8 @@ export default function Home({ onProjectCreated }) {
     setApiConfigOpen(false);
     setNewProjectOpen(false);
     pendingLoginActionRef.current = null;
+    persistedViewStateRef.current = null;
+    clearPersistedHomeViewState();
   };
 
   const handleProfileSaved = (nextUser) => {
@@ -1110,14 +1251,33 @@ export default function Home({ onProjectCreated }) {
     }));
   };
 
-  const handleUnlockStep = (stepKey) => {
-    setUnlockedSteps((prev) => {
-      if (prev.has(stepKey)) return prev;
-      const next = new Set(prev);
-      next.add(stepKey);
-      return next;
+  const handleProjectOverviewChange = useCallback((summary) => {
+    if (!activeProject?.id) return;
+
+    const nextSummary = {
+      characterCount: Number(summary?.characterCount) || 0,
+      sceneCount: Number(summary?.sceneCount) || 0,
+      propCount: Number(summary?.propCount) || 0,
+      episodeCount: Number(summary?.episodeCount) || 0,
+    };
+
+    setProjectOverviewSummaries((prev) => {
+      const currentSummary = prev[activeProject.id];
+      if (
+        currentSummary?.characterCount === nextSummary.characterCount &&
+        currentSummary?.sceneCount === nextSummary.sceneCount &&
+        currentSummary?.propCount === nextSummary.propCount &&
+        currentSummary?.episodeCount === nextSummary.episodeCount
+      ) {
+        return prev;
+      }
+
+      return {
+        ...prev,
+        [activeProject.id]: nextSummary,
+      };
     });
-  };
+  }, [activeProject?.id]);
 
   const handleNavChange = (key) => {
     if (key === 'home') {
@@ -1263,7 +1423,7 @@ export default function Home({ onProjectCreated }) {
   const handleProjectCreated = (project) => {
     setProjects((prev) => [...prev, project]);
     setActiveKey('project');
-    setActiveProject(project);
+    openProjectOverview(project);
     onProjectCreated?.(project);
   };
 
@@ -1292,6 +1452,9 @@ export default function Home({ onProjectCreated }) {
   };
 
   useEffect(() => {
+    setSharedChars(null);
+    setSharedScenes(null);
+    setSharedProps(null);
     setScriptEpisodes([]);
     setScriptSelectedEpisodeId(null);
     setScriptPhase('initial');
@@ -1299,6 +1462,32 @@ export default function Home({ onProjectCreated }) {
     setScriptStreamingIndex(0);
     setEpisodeStatuses({});
   }, [activeProject?.id]);
+
+  useEffect(() => {
+    if (!activeProject?.id) return;
+    if (!LOCKABLE_WORKFLOW_STEPS.includes(activeStep)) return;
+    if (!Object.prototype.hasOwnProperty.call(projectOverviewSummaries, activeProject.id)) return;
+    if (unlockedSteps.has(activeStep)) return;
+    setActiveStep(DEFAULT_PROJECT_STEP);
+  }, [activeProject?.id, activeStep, projectOverviewSummaries, unlockedSteps]);
+
+  useEffect(() => {
+    if (isSessionHydrating) return;
+
+    if (!isLoggedIn) {
+      persistedViewStateRef.current = null;
+      clearPersistedHomeViewState();
+      return;
+    }
+
+    const nextState = {
+      activeKey,
+      activeProjectId: activeProject?.id || null,
+      activeStep,
+    };
+    persistedViewStateRef.current = nextState;
+    persistHomeViewState(nextState);
+  }, [activeKey, activeProject?.id, activeStep, isLoggedIn, isSessionHydrating]);
 
   return (
     <div className="[font-synthesis:none] overflow-clip w-screen h-screen relative bg-neutral-400 antialiased">
@@ -1407,12 +1596,12 @@ export default function Home({ onProjectCreated }) {
               <ProjectList
                 projects={projects}
                 onNewProject={openNewProjectWithAuth}
-                onOpenProject={(p) => setActiveProject(p)}
+                onOpenProject={openProjectOverview}
                 onRenameProject={handleProjectRename}
                 onDeleteProject={handleProjectDelete}
               />
             )}
-            {activeKey === 'project' && activeProject && activeStep !== 'subject' && activeStep !== 'storyboard' && (
+            {activeKey === 'project' && activeProject && (activeStep === 'global' || activeStep === 'script') && (
               <GlobalSettings
                 projectName={activeProject.name}
                 projectId={activeProject.id}
@@ -1426,7 +1615,6 @@ export default function Home({ onProjectCreated }) {
                 }}
                 activeStep={activeStep}
                 onStepChange={setActiveStep}
-                onUnlockStep={handleUnlockStep}
                 chars={sharedChars ?? []}
                 scenes={sharedScenes ?? []}
                 props={sharedProps ?? []}
@@ -1440,10 +1628,14 @@ export default function Home({ onProjectCreated }) {
                 onScriptHasStartedChange={setScriptHasStarted}
                 scriptStreamingIndex={scriptStreamingIndex}
                 onScriptStreamingIndexChange={setScriptStreamingIndex}
+                onOverviewChange={handleProjectOverviewChange}
                 onGoToSubject={(tab) => {
                   setSubjectInitialTab(tab ?? 'char');
-                  handleUnlockStep('subject');
                   setActiveStep('subject');
+                }}
+                onGoToStoryboard={(episode) => {
+                  setScriptSelectedEpisodeId(episode?.id || episode?.episodeId || null);
+                  setActiveStep('storyboard');
                 }}
                 episodeStatuses={episodeStatuses}
               />
@@ -1453,7 +1645,6 @@ export default function Home({ onProjectCreated }) {
                 projectId={activeProject.id}
                 projectName={activeProject.name}
                 onBack={() => setActiveProject(null)}
-                onUnlockStep={handleUnlockStep}
                 initialTab={subjectInitialTab}
                 episodes={scriptEpisodes}
                 selectedEpisodeId={scriptSelectedEpisodeId}
@@ -1464,7 +1655,6 @@ export default function Home({ onProjectCreated }) {
                 props={sharedProps}
                 onPropsChange={setSharedProps}
                 onStartStoryboard={() => {
-                  handleUnlockStep('storyboard');
                   setActiveStep('storyboard');
                 }}
               />
@@ -1478,7 +1668,6 @@ export default function Home({ onProjectCreated }) {
                 props={sharedProps ?? []}
                 episodes={scriptEpisodes}
                 selectedEpisodeId={scriptSelectedEpisodeId}
-                onUnlockStep={handleUnlockStep}
                 onVideoGenerated={(episodeIndex) => {
                   setEpisodeStatuses((prev) => {
                     if (prev[episodeIndex] === 'generated' || prev[episodeIndex] === 'edited') return prev;
@@ -1486,6 +1675,9 @@ export default function Home({ onProjectCreated }) {
                   });
                 }}
               />
+            )}
+            {activeKey === 'project' && activeProject && activeStep === 'edit' && (
+              <EditStepPlaceholder projectName={activeProject.name} />
             )}
             {activeKey === 'assets' && (
               <AssetsPage

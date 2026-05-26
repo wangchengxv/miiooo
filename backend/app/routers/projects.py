@@ -27,7 +27,12 @@ from app.schemas.project_overview import (
     EpisodeProgress,
     StoryboardOperationRecord,
 )
-from app.services.media_storage import resolve_upload_path
+from app.services.asset_recycle import apply_asset_visibility
+from app.services.media_storage import (
+    get_media_fallback_extension,
+    persist_if_external,
+    resolve_upload_path,
+)
 from app.services.visual_styles import resolve_visual_style_label
 from app.utils.url_security import validate_outbound_url
 
@@ -39,6 +44,15 @@ def _sanitize_zip_segment(value: str | None) -> str:
     cleaned = "".join(ch if ch not in '<>:"/\\|?*' else "_" for ch in raw)
     collapsed = " ".join(cleaned.split())
     return collapsed[:80] or "untitled"
+
+
+async def _persist_project_cover_url(cover_url: str | None, *, user_id: UUID) -> str | None:
+    return await persist_if_external(
+        cover_url,
+        f"projects/{user_id}/covers",
+        fallback_extension=get_media_fallback_extension("image"),
+        url_label="项目封面地址",
+    )
 
 
 async def _read_media_bytes(url: str, timeout: float = 60.0) -> bytes:
@@ -113,6 +127,7 @@ async def list_projects(
 
 @router.post("", response_model=ProjectResponse)
 async def create_project(req: CreateProjectRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    cover_url = await _persist_project_cover_url(req.cover_url, user_id=user.id)
     project = Project(
         user_id=user.id,
         name=req.name,
@@ -120,7 +135,7 @@ async def create_project(req: CreateProjectRequest, user: User = Depends(get_cur
         aspect_ratio=req.aspect_ratio,
         visual_style=req.visual_style,
         project_type=req.project_type,
-        cover_url=req.cover_url,
+        cover_url=cover_url,
     )
     db.add(project)
     await db.commit()
@@ -151,8 +166,9 @@ async def download_project_assets(
         raise HTTPException(status_code=404, detail="项目不存在")
 
     assets_result = await db.execute(
-        select(Asset)
-        .where(Asset.project_id == project.id, Asset.user_id == user.id)
+        apply_asset_visibility(
+            select(Asset).where(Asset.project_id == project.id, Asset.user_id == user.id)
+        )
         .order_by(Asset.created_at.desc())
     )
     assets = assets_result.scalars().all()
@@ -201,7 +217,7 @@ async def update_project(project_id: str, req: UpdateProjectRequest, user: User 
     if req.description is not None:
         project.description = req.description
     if req.cover_url is not None:
-        project.cover_url = req.cover_url
+        project.cover_url = await _persist_project_cover_url(req.cover_url, user_id=user.id)
     if req.aspect_ratio is not None:
         project.aspect_ratio = req.aspect_ratio
     if req.visual_style is not None:
@@ -265,9 +281,11 @@ async def get_project_overview(
 
     # Asset counts by type (image, video)
     asset_counts_result = await db.execute(
-        select(Asset.asset_type, func.count(Asset.id))
-        .where(Asset.project_id == pid)
-        .where(Asset.asset_type.in_(["image", "video"]))
+        apply_asset_visibility(
+            select(Asset.asset_type, func.count(Asset.id))
+            .where(Asset.project_id == pid)
+            .where(Asset.asset_type.in_(["image", "video"]))
+        )
         .group_by(Asset.asset_type)
     )
     asset_type_counts = {row[0]: row[1] for row in asset_counts_result.all()}
@@ -320,11 +338,12 @@ async def get_project_overview(
             storyboards_by_episode[storyboard.episode_id].append(storyboard)
 
     storyboard_assets_result = await db.execute(
-        select(Asset)
-        .where(
-            Asset.project_id == pid,
-            Asset.category == "storyboard",
-            Asset.asset_type.in_(["image", "video"]),
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.project_id == pid,
+                Asset.category == "storyboard",
+                Asset.asset_type.in_(["image", "video"]),
+            )
         )
         .order_by(Asset.created_at.desc())
     )

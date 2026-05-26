@@ -3,6 +3,7 @@ import re
 import zipfile
 from math import gcd
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID
 
@@ -27,6 +28,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.models.video_clip import VideoClip
 from app.models.voice import Voice
+from app.services.asset_recycle import apply_asset_visibility, mark_asset_deleted
 from app.services.image_gen import image_gen_service
 from app.services.model_capabilities import (
     infer_video_reference_mode,
@@ -37,7 +39,6 @@ from app.services.model_capabilities import (
 from app.services.media_references import delete_managed_upload_if_unreferenced
 from app.services.media_storage import (
     build_managed_storage_metadata,
-    delete_managed_upload,
     get_media_fallback_extension,
     is_external_media_url,
     is_managed_upload_url,
@@ -62,6 +63,12 @@ CREATION_IMAGE_SOURCES = {"creation_image", "creation_upload", "creation_shot_im
 IMAGE_ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 IMAGE_ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 MAX_CREATION_IMAGE_SIZE = 20 * 1024 * 1024
+VIDEO_ALLOWED_EXTENSIONS = {".mp4", ".mov"}
+VIDEO_ALLOWED_CONTENT_TYPES = {"video/mp4", "video/quicktime"}
+MAX_CREATION_VIDEO_SIZE = 50 * 1024 * 1024
+AUDIO_ALLOWED_EXTENSIONS = {".mp3", ".wav"}
+AUDIO_ALLOWED_CONTENT_TYPES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave"}
+MAX_CREATION_AUDIO_SIZE = 15 * 1024 * 1024
 CREATION_TASK_TYPES = {"creation_image", "creation_shot_image", "creation_video"}
 CREATION_SHOT_IMPORT_CONFIG = {
     "image_url": {
@@ -413,6 +420,8 @@ async def _load_creation_audio_asset_map(
     db: AsyncSession,
     user_id: UUID,
     clips: list[AudioClip],
+    *,
+    include_deleted: bool = False,
 ) -> dict[str, Asset]:
     if not clips:
         return {}
@@ -428,11 +437,14 @@ async def _load_creation_audio_asset_map(
         return {}
 
     result = await db.execute(
-        select(Asset).where(
-            Asset.user_id == user_id,
-            Asset.asset_type == "audio",
-            Asset.metadata_json["source"].as_string() == "creation_audio",
-            or_(*conditions),
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.user_id == user_id,
+                Asset.asset_type == "audio",
+                Asset.metadata_json["source"].as_string() == "creation_audio",
+                or_(*conditions),
+            ),
+            include_deleted=include_deleted,
         )
     )
     assets = result.scalars().all()
@@ -455,6 +467,20 @@ async def _load_creation_audio_asset_map(
     return resolved
 
 
+def _resolve_creation_audio_asset(
+    clip: AudioClip,
+    active_asset_map: dict[str, Asset],
+    all_asset_map: dict[str, Asset],
+) -> Asset | None:
+    asset = active_asset_map.get(str(clip.id))
+    if asset:
+        return asset
+    deleted_asset = all_asset_map.get(str(clip.id))
+    if deleted_asset and deleted_asset.is_deleted:
+        return None
+    return None
+
+
 def _build_creation_audio_filename(
     clip: AudioClip,
     fallback_index: int,
@@ -465,6 +491,19 @@ def _build_creation_audio_filename(
     parsed = urlparse(asset.file_url if asset and asset.file_url else clip.audio_url)
     suffix = Path(unquote(parsed.path or clip.audio_url)).suffix.lower() or ".mp3"
     return f"{_sanitize_zip_segment(raw_name)}_{fallback_index}{suffix}"
+
+
+def _is_creation_managed_video(asset: Asset) -> bool:
+    metadata = asset.metadata_json or {}
+    source = metadata.get("source")
+    return source in {"creation_video", "creation_shot_video", "creation_upload"}
+
+
+def _build_creation_video_filename(asset: Asset, fallback_index: int) -> str:
+    parsed = urlparse(asset.file_url)
+    suffix = Path(unquote(parsed.path or asset.file_url)).suffix.lower() or ".mp4"
+    safe_name = _sanitize_zip_segment(asset.name or f"video_{fallback_index}")
+    return f"{safe_name}_{fallback_index}{suffix}"
 
 
 def _coerce_float(value: object) -> float | None:
@@ -1103,11 +1142,37 @@ class CreationVideoGenerateRequest(BaseModel):
     resolution: str = "720P"
     duration: float | int = 5
     with_audio: bool = True
-    attachments: list[dict] | None = None
+    attachments: list["CreationAssetBinding"] | None = None
+    mentions: list["CreationPromptMention"] | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
     reference_video_url: str | None = None
     reference_audio_url: str | None = None
+    first_frame_asset_id: str | None = None
+    last_frame_asset_id: str | None = None
+    reference_video_asset_id: str | None = None
+    reference_audio_asset_id: str | None = None
+    reference_image_asset_ids: list[str] | None = None
+
+
+class CreationPromptMention(BaseModel):
+    mention_id: str | None = None
+    asset_id: str | None = None
+    asset_type: Literal["image", "video", "audio"] | None = None
+    asset_name: str | None = None
+    display_text: str
+    start: int | None = None
+    end: int | None = None
+    intended_role: str | None = None
+
+
+class CreationAssetBinding(BaseModel):
+    asset_id: str | None = None
+    asset_type: Literal["image", "video", "audio"] | None = None
+    asset_name: str | None = None
+    url: str | None = None
+    role: str | None = None
+    source: str | None = None
 
 
 class CreationVideoCard(BaseModel):
@@ -1124,6 +1189,9 @@ class CreationVideoCard(BaseModel):
     reference_mode: str | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
+    prompt_raw: str | None = None
+    prompt_resolved: str | None = None
+    asset_bindings: list[CreationAssetBinding] = Field(default_factory=list)
     is_liked: bool = False
     created_at: str
 
@@ -1144,9 +1212,39 @@ class CreationVideoTaskStatusResponse(BaseModel):
     error_msg: str | None = None
 
 
+class CreationVideoUploadResponse(BaseModel):
+    asset_id: str
+    file_id: str
+    fileId: str
+    uploaded_url: str
+    uploadedUrl: str
+    video: CreationVideoCard
+
+
+class CreationAudioCard(BaseModel):
+    id: str
+    asset_id: str
+    name: str | None = None
+    audio_url: str
+    duration: float | None = None
+    is_favorite: bool = False
+    created_at: str
+    metadata_json: dict | None = None
+
+
+class CreationAudioUploadResponse(BaseModel):
+    asset_id: str
+    file_id: str
+    fileId: str
+    uploaded_url: str
+    uploadedUrl: str
+    audio: CreationAudioCard
+
+
 class CreationShotVideoGenerateRequest(BaseModel):
     prompt: str | None = None
     model: str = "video-gen-1"
+    reference_mode: str | None = None
     duration: float | str = 5.0
     first_frame_url: str | None = None
     last_frame_url: str | None = None
@@ -1332,6 +1430,20 @@ def _task_result_to_image_card(task: GenTask, result: dict) -> CreationImageCard
     )
 
 
+def _asset_to_audio_card(asset: Asset) -> CreationAudioCard:
+    metadata = asset.metadata_json or {}
+    return CreationAudioCard(
+        id=str(asset.id),
+        asset_id=str(asset.id),
+        name=asset.name,
+        audio_url=asset.file_url,
+        duration=_coerce_float(metadata.get("duration")),
+        is_favorite=asset.is_starred or False,
+        created_at=asset.created_at.isoformat(),
+        metadata_json=metadata,
+    )
+
+
 async def _build_task_image_cards(task: GenTask, db: AsyncSession) -> list[CreationImageCard]:
     result_items = task.results or []
     asset_ids = [
@@ -1341,7 +1453,9 @@ async def _build_task_image_cards(task: GenTask, db: AsyncSession) -> list[Creat
     ]
     asset_map: dict[str, Asset] = {}
     if asset_ids:
-        asset_result = await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
+        asset_result = await db.execute(
+            apply_asset_visibility(select(Asset).where(Asset.id.in_(asset_ids)))
+        )
         asset_map = {str(asset.id): asset for asset in asset_result.scalars().all()}
 
     image_cards: list[CreationImageCard] = []
@@ -1363,15 +1477,37 @@ async def _get_creation_image_asset(
     db: AsyncSession,
 ) -> Asset:
     result = await db.execute(
-        select(Asset).where(
-            Asset.id == UUID(asset_id),
-            Asset.user_id == user.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id == UUID(asset_id),
+                Asset.user_id == user.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     asset = result.scalar_one_or_none()
     if not asset or not _is_creation_managed_image(asset):
         raise HTTPException(status_code=404, detail="图片不存在")
+    return asset
+
+
+async def _get_creation_video_asset(
+    asset_id: str,
+    user: User,
+    db: AsyncSession,
+) -> Asset:
+    result = await db.execute(
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id == UUID(asset_id),
+                Asset.user_id == user.id,
+                Asset.asset_type == "video",
+            )
+        )
+    )
+    asset = result.scalar_one_or_none()
+    if not asset or not _is_creation_managed_video(asset):
+        raise HTTPException(status_code=404, detail="视频不存在")
     return asset
 
 
@@ -2080,9 +2216,9 @@ async def list_creation_images(
 
     requested_sources = _normalize_requested_image_sources(sources)
     result = await db.execute(
-        select(Asset)
-        .where(Asset.user_id == user.id, Asset.asset_type == "image")
-        .order_by(Asset.created_at.desc())
+        apply_asset_visibility(
+            select(Asset).where(Asset.user_id == user.id, Asset.asset_type == "image")
+        ).order_by(Asset.created_at.desc())
     )
     assets = result.scalars().all()
     normalized_search = search.strip().lower() if search else None
@@ -2176,13 +2312,16 @@ async def upload_creation_image(
         category=category,
         file_url=file_url,
         thumbnail_url=file_url,
-        metadata_json={
-            "source": "creation_upload",
-            "uploaded_via": "creation",
-            "original_filename": original_filename,
-            "session_id": str(session.id) if session else None,
-            "shot_id": str(shot.id) if shot else None,
-        },
+        metadata_json=build_managed_storage_metadata(
+            import_source="user_upload",
+            extra={
+                "source": "creation_upload",
+                "uploaded_via": "creation",
+                "original_filename": original_filename,
+                "session_id": str(session.id) if session else None,
+                "shot_id": str(shot.id) if shot else None,
+            },
+        ),
     )
     db.add(asset)
     await db.flush()
@@ -2206,6 +2345,151 @@ async def upload_creation_image(
         uploaded_url=file_url,
         uploadedUrl=file_url,
         image=_asset_to_image_card(asset),
+    )
+
+
+@router.post("/videos/upload", response_model=CreationVideoUploadResponse, status_code=201)
+async def upload_creation_video(
+    file: UploadFile = File(...),
+    category: str = Query("reference"),
+    asset_name: str | None = Query(None, max_length=200),
+    session_id: str | None = Query(None),
+    shot_id: str | None = Query(None),
+    project_id: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if category != "reference":
+        raise HTTPException(status_code=422, detail="参考视频上传 category 仅支持 reference")
+
+    session, shot, project = await _resolve_creation_scope(
+        user=user,
+        db=db,
+        session_id=session_id,
+        shot_id=shot_id,
+        project_id=project_id,
+    )
+
+    try:
+        file_url = await persist_uploaded_file(
+            file,
+            _resolve_creation_subdir(
+                session_id=session.id if session else None,
+                shot_id=shot.id if shot else None,
+                kind="uploads",
+            ),
+            allowed_extensions=VIDEO_ALLOWED_EXTENSIONS,
+            allowed_content_types=VIDEO_ALLOWED_CONTENT_TYPES,
+            max_size=MAX_CREATION_VIDEO_SIZE,
+            fallback_extension=".mp4",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    original_filename = file.filename or "上传视频"
+    asset = Asset(
+        user_id=user.id,
+        project_id=project.id if project else None,
+        name=asset_name or Path(original_filename).stem or "创作参考视频",
+        asset_type="video",
+        category=category,
+        file_url=file_url,
+        thumbnail_url=None,
+        metadata_json=build_managed_storage_metadata(
+            import_source="user_upload",
+            extra={
+                "source": "creation_upload",
+                "uploaded_via": "creation",
+                "original_filename": original_filename,
+                "session_id": str(session.id) if session else None,
+                "shot_id": str(shot.id) if shot else None,
+                "reference_mode": "upload",
+            },
+        ),
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+
+    return CreationVideoUploadResponse(
+        asset_id=str(asset.id),
+        file_id=str(asset.id),
+        fileId=str(asset.id),
+        uploaded_url=file_url,
+        uploadedUrl=file_url,
+        video=_asset_to_video_card(asset),
+    )
+
+
+@router.post("/audios/upload", response_model=CreationAudioUploadResponse, status_code=201)
+async def upload_creation_audio(
+    file: UploadFile = File(...),
+    category: str = Query("reference"),
+    asset_name: str | None = Query(None, max_length=200),
+    session_id: str | None = Query(None),
+    shot_id: str | None = Query(None),
+    project_id: str | None = Query(None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if category != "reference":
+        raise HTTPException(status_code=422, detail="参考音频上传 category 仅支持 reference")
+
+    session, shot, project = await _resolve_creation_scope(
+        user=user,
+        db=db,
+        session_id=session_id,
+        shot_id=shot_id,
+        project_id=project_id,
+    )
+
+    try:
+        file_url = await persist_uploaded_file(
+            file,
+            _resolve_creation_subdir(
+                session_id=session.id if session else None,
+                shot_id=shot.id if shot else None,
+                kind="uploads",
+            ),
+            allowed_extensions=AUDIO_ALLOWED_EXTENSIONS,
+            allowed_content_types=AUDIO_ALLOWED_CONTENT_TYPES,
+            max_size=MAX_CREATION_AUDIO_SIZE,
+            fallback_extension=".mp3",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    original_filename = file.filename or "上传音频"
+    asset = Asset(
+        user_id=user.id,
+        project_id=project.id if project else None,
+        name=asset_name or Path(original_filename).stem or "创作参考音频",
+        asset_type="audio",
+        category=category,
+        file_url=file_url,
+        thumbnail_url=None,
+        metadata_json=build_managed_storage_metadata(
+            import_source="user_upload",
+            extra={
+                "source": "creation_upload",
+                "uploaded_via": "creation",
+                "original_filename": original_filename,
+                "session_id": str(session.id) if session else None,
+                "shot_id": str(shot.id) if shot else None,
+            },
+        ),
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+
+    return CreationAudioUploadResponse(
+        asset_id=str(asset.id),
+        file_id=str(asset.id),
+        fileId=str(asset.id),
+        uploaded_url=file_url,
+        uploadedUrl=file_url,
+        audio=_asset_to_audio_card(asset),
     )
 
 
@@ -2365,20 +2649,20 @@ async def batch_delete_creation_images(
 
     deleted_count = 0
     result = await db.execute(
-        select(Asset).where(
-            Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
-            Asset.user_id == user.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
+                Asset.user_id == user.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     assets = result.scalars().all()
     for asset in assets:
         if not _is_creation_managed_image(asset):
             continue
-        await _cleanup_image_binding(asset, user, db)
-        await _delete_asset_files_if_orphan(asset, db)
-        await db.delete(asset)
-        deleted_count += 1
+        if mark_asset_deleted(asset):
+            deleted_count += 1
 
     await db.commit()
     return CreationImageDeleteResponse(
@@ -2400,10 +2684,12 @@ async def batch_download_creation_images(
         raise HTTPException(status_code=400, detail="请至少选择一张图片")
 
     result = await db.execute(
-        select(Asset).where(
-            Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
-            Asset.user_id == user.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
+                Asset.user_id == user.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     assets = [asset for asset in result.scalars().all() if _is_creation_managed_image(asset)]
@@ -2445,10 +2731,12 @@ async def batch_favorite_creation_images(
         raise HTTPException(status_code=400, detail="请至少选择一张图片")
 
     result = await db.execute(
-        select(Asset).where(
-            Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
-            Asset.user_id == user.id,
-            Asset.asset_type == "image",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_([UUID(asset_id) for asset_id in asset_ids]),
+                Asset.user_id == user.id,
+                Asset.asset_type == "image",
+            )
         )
     )
     assets = [asset for asset in result.scalars().all() if _is_creation_managed_image(asset)]
@@ -2524,9 +2812,7 @@ async def delete_creation_image(
     db: AsyncSession = Depends(get_db),
 ):
     asset = await _get_creation_image_asset(image_id, user, db)
-    await _cleanup_image_binding(asset, user, db)
-    await _delete_asset_files_if_orphan(asset, db)
-    await db.delete(asset)
+    mark_asset_deleted(asset)
     await db.commit()
     return CreationImageDeleteResponse(
         success=True,
@@ -2731,16 +3017,21 @@ async def generate_creation_shot_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    first_frame_url = req.first_frame_url or shot.image_url
-    reference_mode = infer_video_reference_mode(
-        model,
-        first_frame_url=first_frame_url,
-        last_frame_url=req.last_frame_url,
-        reference_video_url=req.reference_video_url,
-        fallback_to_full_on_unsupported_first_frame=True,
+    explicit_first_frame_url = req.first_frame_url
+    first_frame_url = explicit_first_frame_url or shot.image_url
+    reference_mode = (
+        (req.reference_mode or "").strip()
+        or infer_video_reference_mode(
+            model,
+            first_frame_url=first_frame_url,
+            last_frame_url=req.last_frame_url,
+            reference_video_url=req.reference_video_url,
+            fallback_to_full_on_unsupported_first_frame=True,
+        )
     )
     validated = validate_video_request(
         model=model,
+        prompt=final_prompt,
         ratio=req.ratio or session.aspect_ratio or "16:9",
         resolution=req.resolution,
         duration=req.duration,
@@ -2749,11 +3040,28 @@ async def generate_creation_shot_video(
         last_frame_url=req.last_frame_url,
         reference_video_url=req.reference_video_url,
         reference_audio_url=req.reference_audio_url or shot.audio_url,
+        attachments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.attachments or [])
+        ],
+        first_frame_asset_id=req.first_frame_asset_id,
+        last_frame_asset_id=req.last_frame_asset_id,
+        reference_video_asset_id=req.reference_video_asset_id,
+        reference_audio_asset_id=req.reference_audio_asset_id,
+        reference_image_asset_ids=req.reference_image_asset_ids or [],
         generate_audio=req.generate_audio,
         watermark=req.watermark,
     )
-    effective_first_frame = first_frame_url if validated["reference_mode"] in {"first_frame", "video_ref"} else None
-    effective_last_frame = req.last_frame_url if validated["reference_mode"] == "video_ref" else None
+    effective_first_frame = None
+    if validated["reference_mode"] in {"first_frame", "video_ref"}:
+        effective_first_frame = first_frame_url
+    elif validated["reference_mode"] == "full":
+        effective_first_frame = explicit_first_frame_url
+    effective_last_frame = (
+        req.last_frame_url
+        if validated["reference_mode"] in {"full", "last_frame", "video_ref"}
+        else None
+    )
 
     api_key, base_url = key_data
     final_prompt = await _apply_visual_style(prompt, session, project, user.id, db)
@@ -2767,6 +3075,7 @@ async def generate_creation_shot_video(
             image_url=shot.image_url,
             model=model,
             duration=req.duration,
+            reference_mode=validated["reference_mode"],
             first_frame_url=effective_first_frame,
             last_frame_url=effective_last_frame,
             resolution=validated["resolution"],
@@ -2784,27 +3093,37 @@ async def generate_creation_shot_video(
     if not video_result.get("url"):
         raise HTTPException(status_code=502, detail="视频生成失败: 未返回视频地址")
 
-    video_url = video_result["url"]
-    if video_url.startswith(("http://", "https://")):
-        try:
-            video_url = await persist_remote_file(
-                video_url,
-                _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="videos"),
-                fallback_extension=".mp4",
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"视频文件落盘失败: {str(exc)}") from exc
+    try:
+        video_url = await persist_if_external(
+            video_result["url"],
+            _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="videos"),
+            fallback_extension=get_media_fallback_extension("video"),
+            url_label="创作镜头视频地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频文件落盘失败: {str(exc)}") from exc
+    if not video_url:
+        raise HTTPException(status_code=502, detail="视频生成失败: 未返回可保存的视频地址")
 
-    thumbnail_url = video_result.get("thumbnail_url") or shot.image_url
-    if thumbnail_url and thumbnail_url.startswith(("http://", "https://")):
-        try:
-            thumbnail_url = await persist_remote_file(
-                thumbnail_url,
-                _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="video-thumbnails"),
-                fallback_extension=".png",
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"视频缩略图落盘失败: {str(exc)}") from exc
+    try:
+        thumbnail_url = await persist_if_external(
+            video_result.get("thumbnail_url") or shot.image_url,
+            _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="video-thumbnails"),
+            fallback_extension=get_media_fallback_extension("image"),
+            url_label="创作镜头视频缩略图地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频缩略图落盘失败: {str(exc)}") from exc
+
+    try:
+        reference_image_urls = await persist_many_if_external(
+            [url for url in [effective_first_frame, effective_last_frame] if url],
+            _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="video-reference-images"),
+            fallback_extension=get_media_fallback_extension("image"),
+            url_label="创作镜头视频参考图地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频参考图落盘失败: {str(exc)}") from exc
 
     clip = VideoClip(
         user_id=user.id,
@@ -2845,7 +3164,7 @@ async def generate_creation_shot_video(
 
     shot.video_url = video_url
     shot.prompt = prompt
-    shot.reference_image_urls = [url for url in [effective_first_frame, effective_last_frame] if url] or shot.reference_image_urls
+    shot.reference_image_urls = reference_image_urls or shot.reference_image_urls
     _merge_shot_metadata(
         shot,
         {
@@ -2893,6 +3212,9 @@ def _asset_to_video_card(asset: Asset) -> CreationVideoCard:
         reference_mode=metadata.get("reference_mode"),
         first_frame_url=metadata.get("first_frame_url"),
         last_frame_url=metadata.get("last_frame_url"),
+        prompt_raw=metadata.get("prompt_raw") or asset.prompt,
+        prompt_resolved=metadata.get("prompt_resolved"),
+        asset_bindings=[CreationAssetBinding.model_validate(item) for item in (metadata.get("asset_bindings") or [])],
         is_liked=asset.is_starred or False,
         created_at=asset.created_at.isoformat(),
     )
@@ -2909,6 +3231,7 @@ async def list_creation_videos(
         Asset.user_id == user.id,
         Asset.asset_type == "video",
         Asset.metadata_json["source"].as_string().in_(["creation_video", "creation_shot_video"]),
+        Asset.is_deleted == False,
     )
     count_result = await db.execute(select(sa_func.count()).select_from(base_query.subquery()))
     total = count_result.scalar() or 0
@@ -2946,6 +3269,7 @@ async def generate_creation_video(
     )
     validated = validate_video_request(
         model=model,
+        prompt=req.prompt,
         ratio=req.ratio,
         resolution=req.resolution,
         duration=req.duration,
@@ -2954,6 +3278,15 @@ async def generate_creation_video(
         last_frame_url=req.last_frame_url,
         reference_video_url=req.reference_video_url,
         reference_audio_url=req.reference_audio_url,
+        attachments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.attachments or [])
+        ],
+        first_frame_asset_id=req.first_frame_asset_id,
+        last_frame_asset_id=req.last_frame_asset_id,
+        reference_video_asset_id=req.reference_video_asset_id,
+        reference_audio_asset_id=req.reference_audio_asset_id,
+        reference_image_asset_ids=req.reference_image_asset_ids or [],
         generate_audio=req.with_audio,
     )
 
@@ -2977,6 +3310,19 @@ async def generate_creation_video(
             "last_frame_url": req.last_frame_url,
             "reference_video_url": req.reference_video_url,
             "reference_audio_url": req.reference_audio_url,
+            "first_frame_asset_id": req.first_frame_asset_id,
+            "last_frame_asset_id": req.last_frame_asset_id,
+            "reference_video_asset_id": req.reference_video_asset_id,
+            "reference_audio_asset_id": req.reference_audio_asset_id,
+            "reference_image_asset_ids": req.reference_image_asset_ids or [],
+            "mentions": [
+                item.model_dump(exclude_none=True)
+                for item in (req.mentions or [])
+            ],
+            "attachments": [
+                item.model_dump(exclude_none=True)
+                for item in (req.attachments or [])
+            ],
             "source": "creation_video",
         },
         results=[],
@@ -3004,6 +3350,19 @@ async def generate_creation_video(
         last_frame_url=req.last_frame_url,
         reference_video_url=req.reference_video_url,
         reference_audio_url=req.reference_audio_url,
+        first_frame_asset_id=req.first_frame_asset_id,
+        last_frame_asset_id=req.last_frame_asset_id,
+        reference_video_asset_id=req.reference_video_asset_id,
+        reference_audio_asset_id=req.reference_audio_asset_id,
+        reference_image_asset_ids=req.reference_image_asset_ids or [],
+        mentions=[
+            item.model_dump(exclude_none=True)
+            for item in (req.mentions or [])
+        ],
+        attachments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.attachments or [])
+        ],
     )
     return _task_to_response(task)
 
@@ -3036,7 +3395,9 @@ async def poll_creation_video_task(
     if task.status == "completed" and task.results:
         asset_id = task.results[0].get("asset_id") if task.results else None
         if asset_id:
-            asset_result = await db.execute(select(Asset).where(Asset.id == UUID(asset_id)))
+            asset_result = await db.execute(
+                apply_asset_visibility(select(Asset).where(Asset.id == UUID(asset_id)))
+            )
             asset = asset_result.scalar_one_or_none()
             if asset:
                 video_card = _asset_to_video_card(asset)
@@ -3061,7 +3422,9 @@ async def toggle_creation_video_favorite(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Asset).where(Asset.id == UUID(video_id), Asset.user_id == user.id)
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(video_id), Asset.user_id == user.id)
+        )
     )
     asset = result.scalar_one_or_none()
     if not asset:
@@ -3079,19 +3442,36 @@ async def delete_creation_video(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Asset).where(Asset.id == UUID(video_id), Asset.user_id == user.id)
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(video_id), Asset.user_id == user.id)
+        )
     )
     asset = result.scalar_one_or_none()
     if not asset:
         raise HTTPException(status_code=404, detail="视频不存在")
 
-    if asset.file_url and is_managed_upload_url(asset.file_url):
-        delete_managed_upload(asset.file_url)
-    if asset.thumbnail_url and is_managed_upload_url(asset.thumbnail_url):
-        delete_managed_upload(asset.thumbnail_url)
-
-    await db.delete(asset)
+    mark_asset_deleted(asset)
     await db.commit()
+
+
+@router.get("/videos/{video_id}/download")
+async def download_creation_video(
+    video_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await _get_creation_video_asset(video_id, user, db)
+    try:
+        content = await _read_media_bytes(asset.file_url, timeout=60.0)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"下载视频失败: {str(exc)}") from exc
+
+    filename = _build_creation_video_filename(asset, 1)
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
+    )
 
 
 @router.post("/videos/batch-delete", status_code=200)
@@ -3105,22 +3485,67 @@ async def batch_delete_creation_videos(
         return {"deleted": 0}
 
     result = await db.execute(
-        select(Asset).where(
-            Asset.id.in_([UUID(i) for i in ids]),
-            Asset.user_id == user.id,
-            Asset.asset_type == "video",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_([UUID(i) for i in ids]),
+                Asset.user_id == user.id,
+                Asset.asset_type == "video",
+            )
         )
     )
     assets = result.scalars().all()
     for asset in assets:
-        if asset.file_url and is_managed_upload_url(asset.file_url):
-            delete_managed_upload(asset.file_url)
-        if asset.thumbnail_url and is_managed_upload_url(asset.thumbnail_url):
-            delete_managed_upload(asset.thumbnail_url)
-        await db.delete(asset)
+        mark_asset_deleted(asset)
 
     await db.commit()
     return {"deleted": len(assets)}
+
+
+@router.post("/videos/batch-download")
+async def batch_download_creation_videos(
+    req: CreationBatchImageRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    ids = _resolve_batch_asset_ids(req)
+    if not ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个视频")
+
+    result = await db.execute(
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.id.in_([UUID(i) for i in ids]),
+                Asset.user_id == user.id,
+                Asset.asset_type == "video",
+            )
+        )
+    )
+    assets = [asset for asset in result.scalars().all() if _is_creation_managed_video(asset)]
+    if not assets:
+        raise HTTPException(status_code=404, detail="没有可下载的视频")
+
+    zip_buffer = io.BytesIO()
+    added = 0
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        for index, asset in enumerate(assets, start=1):
+            try:
+                content = await _read_media_bytes(asset.file_url, timeout=60.0)
+            except Exception:
+                continue
+            filename = _build_creation_video_filename(asset, index)
+            zip_file.writestr(f"{_sanitize_zip_segment('creation_videos')}/{filename}", content)
+            added += 1
+
+    if added == 0:
+        raise HTTPException(status_code=502, detail="视频文件暂时不可下载")
+
+    zip_buffer.seek(0)
+    download_name = "creation_videos.zip"
+    return StreamingResponse(
+        zip_buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(download_name)}"},
+    )
 
 
 async def _run_creation_video_task(
@@ -3138,6 +3563,13 @@ async def _run_creation_video_task(
     last_frame_url: str | None,
     reference_video_url: str | None,
     reference_audio_url: str | None,
+    first_frame_asset_id: str | None,
+    last_frame_asset_id: str | None,
+    reference_video_asset_id: str | None,
+    reference_audio_asset_id: str | None,
+    reference_image_asset_ids: list[str] | None,
+    mentions: list[dict] | None,
+    attachments: list[dict] | None,
 ):
     async with async_session() as db:
         result = await db.execute(select(GenTask).where(GenTask.id == task_id))
@@ -3168,6 +3600,7 @@ async def _run_creation_video_task(
                 base_url=base_url,
                 model=model,
                 duration=duration,
+                reference_mode=reference_mode,
                 first_frame_url=first_frame_url,
                 last_frame_url=last_frame_url,
                 resolution=resolution,
@@ -3175,6 +3608,13 @@ async def _run_creation_video_task(
                 generate_audio=with_audio,
                 reference_video_url=reference_video_url,
                 reference_audio_url=reference_audio_url,
+                mentions=mentions,
+                attachments=attachments,
+                first_frame_asset_id=first_frame_asset_id,
+                last_frame_asset_id=last_frame_asset_id,
+                reference_video_asset_id=reference_video_asset_id,
+                reference_audio_asset_id=reference_audio_asset_id,
+                reference_image_asset_ids=reference_image_asset_ids or [],
             )
         except Exception as exc:
             task.status = "failed"
@@ -3193,23 +3633,56 @@ async def _run_creation_video_task(
             await db.commit()
             return
 
-        video_url = video_result["url"]
-        if video_url.startswith(("http://", "https://")):
-            try:
-                video_url = await persist_remote_file(
-                    video_url, "creation/global/videos", fallback_extension=".mp4"
-                )
-            except Exception:
-                pass
+        try:
+            video_url = await persist_if_external(
+                video_result["url"],
+                "creation/global/videos",
+                fallback_extension=get_media_fallback_extension("video"),
+                url_label="创作视频地址",
+            )
+        except Exception as exc:
+            task.status = "failed"
+            task.fail_count = 1
+            task.results = [{"success": False, "error": f"视频文件落盘失败: {str(exc)}"}]
+            await db.commit()
+            return
+        if not video_url:
+            task.status = "failed"
+            task.fail_count = 1
+            task.results = [{"success": False, "error": "视频生成未返回可保存的视频地址"}]
+            await db.commit()
+            return
 
-        thumbnail_url = video_result.get("thumbnail_url") or ""
-        if thumbnail_url and thumbnail_url.startswith(("http://", "https://")):
-            try:
-                thumbnail_url = await persist_remote_file(
-                    thumbnail_url, "creation/global/video-thumbnails", fallback_extension=".png"
-                )
-            except Exception:
-                pass
+        try:
+            thumbnail_url = await persist_if_external(
+                video_result.get("thumbnail_url") or None,
+                "creation/global/video-thumbnails",
+                fallback_extension=get_media_fallback_extension("image"),
+                url_label="创作视频缩略图地址",
+            )
+        except Exception as exc:
+            task.status = "failed"
+            task.fail_count = 1
+            task.results = [{"success": False, "error": f"视频缩略图落盘失败: {str(exc)}"}]
+            await db.commit()
+            return
+
+        try:
+            stored_reference_images = await persist_many_if_external(
+                [url for url in [first_frame_url, last_frame_url] if url],
+                "creation/global/video-reference-images",
+                fallback_extension=get_media_fallback_extension("image"),
+                url_label="创作视频参考图地址",
+            )
+        except Exception as exc:
+            task.status = "failed"
+            task.fail_count = 1
+            task.results = [{"success": False, "error": f"创作视频参考图落盘失败: {str(exc)}"}]
+            await db.commit()
+            return
+
+        stored_first_frame_url = stored_reference_images[0] if stored_reference_images else None
+        stored_last_frame_url = stored_reference_images[1] if stored_reference_images and len(stored_reference_images) > 1 else None
 
         asset = Asset(
             user_id=user_id,
@@ -3228,9 +3701,12 @@ async def _run_creation_video_task(
                 "ratio": ratio,
                 "resolution": resolution,
                 "reference_mode": reference_mode,
-                "first_frame_url": first_frame_url,
-                "last_frame_url": last_frame_url,
+                "first_frame_url": stored_first_frame_url,
+                "last_frame_url": stored_last_frame_url,
                 "with_audio": with_audio,
+                "prompt_raw": prompt,
+                "prompt_resolved": video_result.get("prompt_resolved") or prompt,
+                "asset_bindings": video_result.get("asset_bindings") or [],
             },
         )
         db.add(asset)
@@ -3395,11 +3871,15 @@ async def list_creation_audios(
         for v in vq.scalars().all():
             voice_map[v.voice_id] = v.name
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, rows)
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, rows)
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, rows, include_deleted=True)
 
     items = []
     for r in rows:
-        asset = asset_map.get(str(r.id))
+        deleted_asset = all_asset_map.get(str(r.id))
+        if deleted_asset and deleted_asset.is_deleted:
+            continue
+        asset = active_asset_map.get(str(r.id))
         items.append({
             "id": str(r.id),
             "asset_id": str(asset.id) if asset else None,
@@ -3439,8 +3919,12 @@ async def get_creation_audio_detail(
     if voice:
         voice_name = voice.name
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
-    asset = asset_map.get(str(clip.id))
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip], include_deleted=True)
+    deleted_asset = all_asset_map.get(str(clip.id))
+    if deleted_asset and deleted_asset.is_deleted:
+        raise HTTPException(status_code=404, detail="配音不存在")
+    asset = active_asset_map.get(str(clip.id))
     return {
         "id": str(clip.id),
         "asset_id": str(asset.id) if asset else None,
@@ -3472,8 +3956,12 @@ async def download_creation_audio(
     if voice:
         voice_name = voice.name
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
-    asset = asset_map.get(str(clip.id))
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip], include_deleted=True)
+    deleted_asset = all_asset_map.get(str(clip.id))
+    if deleted_asset and deleted_asset.is_deleted:
+        raise HTTPException(status_code=404, detail="配音不存在")
+    asset = active_asset_map.get(str(clip.id))
     try:
         content = await _read_media_bytes(clip.audio_url, timeout=60.0)
     except Exception as exc:
@@ -3497,16 +3985,15 @@ async def delete_creation_audio(
     if not clip or clip.user_id != user.id or clip.source != "creation":
         raise HTTPException(status_code=404, detail="配音不存在")
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
-    asset = asset_map.get(str(clip.id))
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip], include_deleted=True)
+    deleted_asset = all_asset_map.get(str(clip.id))
+    if deleted_asset and deleted_asset.is_deleted:
+        raise HTTPException(status_code=404, detail="配音不存在")
 
-    if clip.audio_url and is_managed_upload_url(clip.audio_url):
-        delete_managed_upload(clip.audio_url)
-    if asset and asset.file_url and asset.file_url != clip.audio_url and is_managed_upload_url(asset.file_url):
-        delete_managed_upload(asset.file_url)
+    asset = active_asset_map.get(str(clip.id))
     if asset:
-        await db.delete(asset)
-    await db.delete(clip)
+        mark_asset_deleted(asset)
     await db.commit()
     return {"success": True}
 
@@ -3521,8 +4008,13 @@ async def toggle_creation_audio_favorite(
     if not clip or clip.user_id != user.id or clip.source != "creation":
         raise HTTPException(status_code=404, detail="配音不存在")
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
-    asset = asset_map.get(str(clip.id))
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip])
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, [clip], include_deleted=True)
+    deleted_asset = all_asset_map.get(str(clip.id))
+    if deleted_asset and deleted_asset.is_deleted:
+        raise HTTPException(status_code=404, detail="配音不存在")
+
+    asset = active_asset_map.get(str(clip.id))
     next_favorite = not bool(clip.is_favorite or (asset.is_starred if asset else False))
     clip.is_favorite = next_favorite
     if asset:
@@ -3549,19 +4041,17 @@ async def batch_delete_creation_audios(
         )
     )
     clips = result.scalars().all()
-    asset_map = await _load_creation_audio_asset_map(db, user.id, clips)
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, clips)
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, clips, include_deleted=True)
 
     deleted = 0
     for clip in clips:
-        asset = asset_map.get(str(clip.id))
-        if clip.audio_url and is_managed_upload_url(clip.audio_url):
-            delete_managed_upload(clip.audio_url)
-        if asset and asset.file_url and asset.file_url != clip.audio_url and is_managed_upload_url(asset.file_url):
-            delete_managed_upload(asset.file_url)
-        if asset:
-            await db.delete(asset)
-        await db.delete(clip)
-        deleted += 1
+        deleted_asset = all_asset_map.get(str(clip.id))
+        if deleted_asset and deleted_asset.is_deleted:
+            continue
+        asset = active_asset_map.get(str(clip.id))
+        if asset and mark_asset_deleted(asset):
+            deleted += 1
 
     await db.commit()
     return {"deleted": deleted}
@@ -3595,16 +4085,20 @@ async def batch_download_creation_audios(
         for voice in voice_result.scalars().all():
             voice_map[voice.voice_id] = voice.name
 
-    asset_map = await _load_creation_audio_asset_map(db, user.id, clips)
+    active_asset_map = await _load_creation_audio_asset_map(db, user.id, clips)
+    all_asset_map = await _load_creation_audio_asset_map(db, user.id, clips, include_deleted=True)
     zip_buffer = io.BytesIO()
     added = 0
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
         for index, clip in enumerate(clips, start=1):
+            deleted_asset = all_asset_map.get(str(clip.id))
+            if deleted_asset and deleted_asset.is_deleted:
+                continue
             try:
                 content = await _read_media_bytes(clip.audio_url, timeout=60.0)
             except Exception:
                 continue
-            asset = asset_map.get(str(clip.id))
+            asset = active_asset_map.get(str(clip.id))
             filename = _build_creation_audio_filename(
                 clip,
                 index,

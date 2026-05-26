@@ -12,7 +12,11 @@ from app.models.project import Project
 from app.models.storyboard import Storyboard
 from app.models.video_clip import VideoClip
 from app.models.asset import Asset
-from app.services.media_storage import persist_remote_file
+from app.services.media_storage import (
+    get_media_fallback_extension,
+    persist_if_external,
+    persist_many_if_external,
+)
 from app.services.model_capabilities import (
     infer_video_reference_mode,
     resolve_optional_model_toggle,
@@ -41,6 +45,7 @@ class GenerateVideoRequest(BaseModel):
     storyboard_id: str
     model: str = "video-gen-1"
     duration: float = 5.0
+    reference_mode: str | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
     reference_video_url: str | None = None
@@ -121,7 +126,8 @@ async def generate_video(
         prompt = f"{prompt}, {', '.join(style_parts)}"
 
     stored_gen_params = sb.gen_params or {}
-    first_frame_url = req.first_frame_url or sb.image_url
+    explicit_first_frame_url = req.first_frame_url
+    first_frame_url = explicit_first_frame_url or sb.image_url
     reference_video_url = req.reference_video_url or stored_gen_params.get("reference_video_url")
     reference_audio_url = req.reference_audio_url or stored_gen_params.get("reference_audio_url")
     ratio = req.ratio or stored_gen_params.get("ratio") or "16:9"
@@ -143,15 +149,19 @@ async def generate_video(
             stored_value=stored_gen_params.get("watermark"),
         )
     )
-    reference_mode = infer_video_reference_mode(
-        model,
-        first_frame_url=first_frame_url,
-        last_frame_url=req.last_frame_url,
-        reference_video_url=reference_video_url,
-        fallback_to_full_on_unsupported_first_frame=True,
+    reference_mode = (
+        (req.reference_mode or "").strip()
+        or infer_video_reference_mode(
+            model,
+            first_frame_url=first_frame_url,
+            last_frame_url=req.last_frame_url,
+            reference_video_url=reference_video_url,
+            fallback_to_full_on_unsupported_first_frame=True,
+        )
     )
     validated = validate_video_request(
         model=model,
+        prompt=prompt,
         ratio=ratio,
         resolution=None,
         duration=req.duration,
@@ -163,8 +173,16 @@ async def generate_video(
         generate_audio=generate_audio,
         watermark=watermark,
     )
-    effective_first_frame = first_frame_url if validated["reference_mode"] in {"first_frame", "video_ref"} else None
-    effective_last_frame = req.last_frame_url if validated["reference_mode"] == "video_ref" else None
+    effective_first_frame = None
+    if validated["reference_mode"] in {"first_frame", "video_ref"}:
+        effective_first_frame = first_frame_url
+    elif validated["reference_mode"] == "full":
+        effective_first_frame = explicit_first_frame_url
+    effective_last_frame = (
+        req.last_frame_url
+        if validated["reference_mode"] in {"full", "last_frame", "video_ref"}
+        else None
+    )
     ratio = validated["ratio"] or ratio
 
     try:
@@ -175,6 +193,7 @@ async def generate_video(
             image_url=sb.image_url,
             model=model,
             duration=req.duration,
+            reference_mode=validated["reference_mode"],
             first_frame_url=effective_first_frame,
             last_frame_url=effective_last_frame,
             reference_video_url=reference_video_url,
@@ -189,29 +208,40 @@ async def generate_video(
     if not video_result.get("url"):
         raise HTTPException(status_code=502, detail="视频生成失败: 未返回视频地址")
 
-    video_url = video_result["url"]
-    if video_url.startswith(("http://", "https://")):
-        try:
-            video_url = await persist_remote_file(
-                video_url,
-                f"video-clips/{project_id}",
-                fallback_extension=".mp4",
-            )
-        except Exception:
-            video_url = video_result["url"]
+    try:
+        video_url = await persist_if_external(
+            video_result["url"],
+            f"video-clips/{project_id}",
+            fallback_extension=get_media_fallback_extension("video"),
+            url_label="视频片段地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频文件落盘失败: {str(exc)}") from exc
+    if not video_url:
+        raise HTTPException(status_code=502, detail="视频生成失败: 未返回可保存的视频地址")
 
-    thumbnail_url = video_result.get("thumbnail_url") or None
-    if thumbnail_url and thumbnail_url.startswith(("http://", "https://")):
-        try:
-            thumbnail_url = await persist_remote_file(
-                thumbnail_url,
-                f"video-clips/{project_id}/thumbnails",
-                fallback_extension=".png",
-            )
-        except Exception:
-            thumbnail_url = video_result.get("thumbnail_url") or None
+    try:
+        thumbnail_url = await persist_if_external(
+            video_result.get("thumbnail_url") or sb.image_url,
+            f"video-clips/{project_id}/thumbnails",
+            fallback_extension=get_media_fallback_extension("image"),
+            url_label="视频片段缩略图地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频缩略图落盘失败: {str(exc)}") from exc
+
+    try:
+        reference_image_urls = await persist_many_if_external(
+            [url for url in [effective_first_frame, effective_last_frame] if url],
+            f"video-clips/{project_id}/reference-images",
+            fallback_extension=get_media_fallback_extension("image"),
+            url_label="视频片段参考图地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"视频参考图落盘失败: {str(exc)}") from exc
 
     sb.video_url = video_url
+    sb.reference_image_urls = reference_image_urls or None
     sb.gen_params = {
         **stored_gen_params,
         "reference_video_url": reference_video_url,

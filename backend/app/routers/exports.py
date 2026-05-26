@@ -9,6 +9,7 @@ from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
 from app.models.asset import Asset
+from app.services.asset_recycle import apply_asset_visibility
 
 router = APIRouter()
 
@@ -32,7 +33,7 @@ async def prepare_export(
     db: AsyncSession = Depends(get_db),
 ):
     """准备导出：返回文件列表供前端逐个下载"""
-    query = select(Asset).where(Asset.user_id == user.id)
+    query = apply_asset_visibility(select(Asset).where(Asset.user_id == user.id))
 
     if req.asset_ids:
         query = query.where(Asset.id.in_([UUID(aid) for aid in req.asset_ids]))

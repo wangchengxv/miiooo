@@ -15,7 +15,7 @@ const BACKEND_TO_FRONTEND_TYPE = {
 
 function normalizeMediaUrl(url) {
   if (!url) return null;
-  if (/^https?:\/\//.test(url)) return url;
+  if (/^(?:[a-zA-Z][a-zA-Z\d+.-]*:|\/\/)/.test(url)) return url;
   if (url.startsWith('/')) return buildApiUrl(url);
   return buildApiUrl(`/${url}`);
 }
@@ -130,6 +130,16 @@ function normalizeSubjectImage(image) {
   };
 }
 
+function normalizeSubjectReferenceImage(image) {
+  return {
+    assetId: image?.asset_id || image?.assetId || '',
+    fileUrl: normalizeMediaUrl(image?.file_url || image?.fileUrl),
+    name: image?.name || '',
+    isPrimary: Boolean(image?.is_primary ?? image?.isPrimary),
+    createdAt: image?.created_at || image?.createdAt || '',
+  };
+}
+
 function normalizeModel(model) {
   return {
     id: model?.id || '',
@@ -142,6 +152,7 @@ function normalizeModel(model) {
     isDefault: Boolean(model?.is_default),
     label: model?.name || model?.model_id || '',
     value: model?.model_id || model?.name || '',
+    capabilities: model?.capabilities && typeof model.capabilities === 'object' ? model.capabilities : {},
     createdAt: model?.created_at || '',
   };
 }
@@ -160,6 +171,20 @@ function normalizeVoice(voice) {
     provider: voice?.provider || '',
     isCustom: Boolean(voice?.is_custom),
     isFavorite: Boolean(voice?.is_favorite),
+  };
+}
+
+function normalizeSubjectDetail(response) {
+  return {
+    subject: normalizeSubject(response?.subject || {}),
+    primaryImage: response?.primary_image ? normalizeSubjectImage(response.primary_image) : null,
+    candidateImages: Array.isArray(response?.candidate_images)
+      ? response.candidate_images.map(normalizeSubjectImage)
+      : [],
+    referenceImages: Array.isArray(response?.reference_images)
+      ? response.reference_images.map(normalizeSubjectReferenceImage)
+      : [],
+    latestGenerateConfig: response?.latest_generate_config || null,
   };
 }
 
@@ -203,6 +228,11 @@ export async function apiDeleteSubject(projectId, id) {
   });
 }
 
+export async function apiGetSubjectDetail(projectId, subjectId) {
+  const response = await apiRequest(`/api/projects/${projectId}/subjects/${subjectId}`);
+  return normalizeSubjectDetail(response);
+}
+
 export async function apiGetSubjects(projectId, filters = {}) {
   const response = await apiRequest(
     `/api/projects/${projectId}/subjects${buildSubjectQuery(filters)}`,
@@ -228,6 +258,36 @@ export async function apiExtractSubjects(projectId, episodeId) {
 export async function apiGetSubjectImages(projectId, subjectId) {
   const response = await apiRequest(`/api/projects/${projectId}/subjects/${subjectId}/images`);
   return Array.isArray(response) ? response.map(normalizeSubjectImage) : [];
+}
+
+export async function apiUploadSubjectReferenceImage(projectId, subjectId, file) {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await apiRequest(
+    `/api/projects/${projectId}/subjects/${subjectId}/reference-images/upload`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+
+  return normalizeSubjectReferenceImage(response);
+}
+
+export async function apiBindSubjectReferenceImages(projectId, subjectId, assetIds = [], primaryAssetId = null) {
+  const response = await apiRequest(
+    `/api/projects/${projectId}/subjects/${subjectId}/reference-images/bind`,
+    {
+      method: 'POST',
+      body: {
+        asset_ids: assetIds,
+        primary_asset_id: primaryAssetId || assetIds[0] || null,
+      },
+    },
+  );
+
+  return Array.isArray(response) ? response.map(normalizeSubjectReferenceImage) : [];
 }
 
 export async function apiSetPrimarySubjectImage(projectId, subjectId, imageId) {

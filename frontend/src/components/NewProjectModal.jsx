@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import suspenseAnime2dCover from '../assets/style-suspense-anime-2d.png';
 import { apiCreateVisualStyle, apiGetVisualStyleOptions } from '../api/visualStyle';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -51,6 +52,10 @@ const STYLE_PLACEHOLDER_BG = {
   retro:     'linear-gradient(135deg, #2e2416 0%, #1a1208 100%)',
 };
 
+const STYLE_PLACEHOLDER_IMAGE = {
+  'suspense-anime-2d': suspenseAnime2dCover,
+};
+
 function hexToRgb(color) {
   if (!color || typeof color !== 'string') return null;
   const normalized = color.trim().replace('#', '');
@@ -100,6 +105,7 @@ function StyleCard({ item, selected, customDesc, onClick }) {
   const isCreateCard = item.isCreateCard;
   const hasPromptPreview = item.isCustom && !isCreateCard && item.prompt;
   const placeholderBg = buildStylePlaceholderBg(item);
+  const coverImg = item.coverImg || STYLE_PLACEHOLDER_IMAGE[item.value];
 
   const hasCustomContent = isCreateCard && customDesc;
   const showSolidBorder = !isCreateCard || hasCustomContent;
@@ -152,8 +158,8 @@ function StyleCard({ item, selected, customDesc, onClick }) {
               {item.prompt}
             </span>
           </div>
-        ) : item.coverImg ? (
-          <img src={item.coverImg} alt={item.label} className="absolute inset-0 w-full h-full object-cover" />
+        ) : coverImg ? (
+          <img src={coverImg} alt={item.label} className="absolute inset-0 w-full h-full object-cover" />
         ) : (
           <div className="absolute inset-0" style={{ background: placeholderBg }} />
         )}

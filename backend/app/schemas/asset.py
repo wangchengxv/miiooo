@@ -48,6 +48,8 @@ class AssetResponse(BaseModel):
     metadata_json: dict | None = None
     description: str | None = None
     reference_image_urls: list[str] | None = None
+    is_deleted: bool = False
+    deleted_at: str | None = None
     created_at: str
 
     class Config:

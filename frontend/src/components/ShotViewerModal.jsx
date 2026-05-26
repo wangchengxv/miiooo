@@ -14,6 +14,101 @@ function formatTime(seconds) {
   return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function resolveReferenceModeLabel(value) {
+  if (value === 'start_end') return '首尾帧';
+  if (value === 'full') return '完整参考';
+  return '未记录';
+}
+
+function InfoRow({ label, value }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.35)', letterSpacing: '0.01em' }}>
+        {label}
+      </span>
+      <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.7)', letterSpacing: '0.01em', textAlign: 'right', wordBreak: 'break-word' }}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function InfoTextPanel({ label, value }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px 20px' }}>
+      <span style={{ fontFamily: FONT, fontSize: '11px', lineHeight: '14px', color: 'rgba(255,255,255,0.3)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+        {label}
+      </span>
+      <div
+        style={{
+          borderRadius: '12px',
+          border: '1px solid rgba(255,255,255,0.08)',
+          backgroundColor: '#1A1A1A',
+          padding: '12px',
+          fontFamily: FONT,
+          fontSize: '12px',
+          lineHeight: '20px',
+          color: 'rgba(255,255,255,0.72)',
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+        }}
+      >
+        {value || '—'}
+      </div>
+    </div>
+  );
+}
+
+function InfoBindingList({ bindings = [] }) {
+  if (!bindings.length) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px 20px' }}>
+      <span style={{ fontFamily: FONT, fontSize: '11px', lineHeight: '14px', color: 'rgba(255,255,255,0.3)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+        素材映射
+      </span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        {bindings.map((binding, index) => (
+          <div
+            key={`${binding.assetId || binding.url || binding.resolvedToken || 'binding'}-${index}`}
+            style={{
+              borderRadius: '12px',
+              border: '1px solid rgba(255,255,255,0.08)',
+              backgroundColor: '#1A1A1A',
+              padding: '12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  backgroundColor: 'rgba(255,255,255,0.08)',
+                  color: '#FFFFFF',
+                  fontFamily: FONT_MEDIUM,
+                  fontSize: '11px',
+                  lineHeight: '16px',
+                }}
+              >
+                {binding.resolvedToken || '未编号'}
+              </span>
+              <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.78)', wordBreak: 'break-word' }}>
+                {binding.assetName || '未命名素材'}
+              </span>
+            </div>
+            <InfoRow label="类型" value={binding.assetType || '未记录'} />
+            <InfoRow label="角色" value={binding.role || '未记录'} />
+            <InfoRow label="来源" value={binding.source || '未记录'} />
+            <InfoRow label="资产ID" value={binding.assetId || '未记录'} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── 进度条 ───────────────────────────────────────────────────────────────────
 
 function ProgressBar({ current, total, onSeek }) {
@@ -80,6 +175,11 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
   const [volume, setVolume] = useState(0.7);
   const [finalized, setFinalized] = useState(shot?.finalized ?? false);
   const [downloading, setDownloading] = useState(false);
+  const promptRaw = shot?.genParams?.prompt_raw || shot?.prompt || '';
+  const promptResolved = shot?.genParams?.prompt_resolved || '';
+  const hasResolvedPrompt = Boolean(promptResolved && promptResolved !== promptRaw);
+  const assetBindings = Array.isArray(shot?.genParams?.asset_bindings) ? shot.genParams.asset_bindings : [];
+  const referenceMode = shot?.genParams?.reference_mode || '';
 
   // 关闭时恢复滚动
   useEffect(() => {
@@ -340,7 +440,7 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
 
           {/* 右：信息面板 */}
           <div style={{
-            width: '280px', flexShrink: 0,
+            width: '320px', flexShrink: 0,
             display: 'flex', flexDirection: 'column',
             backgroundColor: '#161616',
             borderLeft: '1px solid rgba(255,255,255,0.06)',
@@ -357,17 +457,16 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
 
             <div style={{ height: '1px', backgroundColor: 'rgba(255,255,255,0.06)', margin: '0 20px' }} />
 
-            {/* AI 提示词 */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px 20px' }}>
-              <span style={{ fontFamily: FONT, fontSize: '11px', lineHeight: '14px', color: 'rgba(255,255,255,0.3)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-                AI 提示词
-              </span>
-              <p style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '20px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em', margin: 0 }}>
-                {shot?.prompt ?? '—'}
-              </p>
-            </div>
+            <InfoTextPanel label="AI 提示词" value={promptRaw || '—'} />
 
             <div style={{ height: '1px', backgroundColor: 'rgba(255,255,255,0.06)', margin: '0 20px' }} />
+
+            {hasResolvedPrompt ? (
+              <>
+                <InfoTextPanel label="模型最终提示词" value={promptResolved} />
+                <div style={{ height: '1px', backgroundColor: 'rgba(255,255,255,0.06)', margin: '0 20px' }} />
+              </>
+            ) : null}
 
             {/* 生成参数 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px' }}>
@@ -379,17 +478,18 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
                 { label: '分辨率', value: shot?.resolution ?? '—' },
                 { label: '时长', value: shot?.duration != null ? formatTime(shot.duration) : '—' },
                 { label: '比例', value: shot?.aspectRatio ?? '—' },
+                { label: '参考模式', value: resolveReferenceModeLabel(referenceMode) },
               ].map(({ label, value }) => (
-                <div key={label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.35)', letterSpacing: '0.01em' }}>
-                    {label}
-                  </span>
-                  <span style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: 'rgba(255,255,255,0.7)', letterSpacing: '0.01em' }}>
-                    {value}
-                  </span>
-                </div>
+                <InfoRow key={label} label={label} value={value} />
               ))}
             </div>
+
+            {assetBindings.length ? (
+              <>
+                <div style={{ height: '1px', backgroundColor: 'rgba(255,255,255,0.06)', margin: '0 20px' }} />
+                <InfoBindingList bindings={assetBindings} />
+              </>
+            ) : null}
 
             {/* 弹性空白 */}
             <div style={{ flex: 1 }} />

@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     ONELINKAI_API_KEY: str = ""
     ONELINKAI_BASE_URL: str = "https://api.onelinkai.cloud"
     DEFAULT_CHAT_MODEL: str = "gpt-4o"
+    VIDEO_TASK_MAX_WAIT_SECONDS: int = 1800
+    VIDEO_TASK_POLL_INTERVAL_SECONDS: int = 5
 
     UPLOAD_DIR: str = "uploads"
     PUBLIC_BASE_URL: str = ""

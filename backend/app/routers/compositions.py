@@ -13,6 +13,7 @@ from app.models.gen_task import GenTask
 from app.models.notification import Notification
 from app.models.project import Project
 from app.models.user import User
+from app.services.asset_recycle import apply_asset_visibility, restore_asset
 from app.services.composition_export import (
     build_export_plan,
     build_export_plan_from_values,
@@ -112,10 +113,13 @@ async def _upsert_film_asset(
     total_duration: float,
 ) -> Asset:
     result = await db.execute(
-        select(Asset).where(
-            Asset.user_id == user_id,
-            Asset.project_id == project_id,
-            Asset.category == "film",
+        apply_asset_visibility(
+            select(Asset).where(
+                Asset.user_id == user_id,
+                Asset.project_id == project_id,
+                Asset.category == "film",
+            ),
+            include_deleted=True,
         )
     )
     existing_asset = None
@@ -140,6 +144,7 @@ async def _upsert_film_asset(
         existing_asset.asset_type = "video"
         existing_asset.category = "film"
         existing_asset.metadata_json = metadata_json
+        restore_asset(existing_asset)
         return existing_asset
 
     asset = Asset(
