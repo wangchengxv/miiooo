@@ -24,6 +24,11 @@ from app.schemas.auth import (
     UserResponse,
     VerifyCodeLoginRequest,
 )
+from app.services.tencent_sms import (
+    TencentSmsConfigError,
+    TencentSmsDeliveryError,
+    send_login_verification_code,
+)
 from app.utils.security import (
     clear_auth_cookies,
     create_access_token,
@@ -142,6 +147,13 @@ async def send_login_code(req: SendCodeRequest):
         send_count = 0
 
     code = f"{secrets.randbelow(1000000):06d}"
+    try:
+        await send_login_verification_code(req.phone, code)
+    except TencentSmsConfigError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except TencentSmsDeliveryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     login_codes[req.phone] = {
         "code": code,
         "expires_at": now + timedelta(seconds=CODE_EXPIRE_SECONDS),
@@ -151,6 +163,7 @@ async def send_login_code(req: SendCodeRequest):
         "verify_errors": 0,
     }
     return SendCodeResponse(
+        message="验证码发送成功，请注意查收短信",
         expires_in=CODE_EXPIRE_SECONDS,
         debug_code=code if settings.AUTH_DEBUG_CODE_ENABLED else None,
     )

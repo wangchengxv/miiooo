@@ -30,7 +30,10 @@
 - 绑定手机：无 `POST /auth/bind-phone`
 
 **缺失接口：** `POST /auth/send-code`、`POST /auth/login`、`POST /auth/bind-phone`  
-**状态：** ✅ mock 函数已迁移至 `src/api/auth.js`，LoginModal 改为 import 引用
+**状态：** ✅ 登录主链路已接通真实接口
+- `src/api/auth.js` 已对接 `POST /api/auth/send-code`、`POST /api/auth/verify-code-login`、`POST /api/auth/login`
+- `LoginModal.jsx` 已补齐 11 位手机号校验、60 秒验证码重发倒计时与禁用重发
+- 后端 `POST /api/auth/send-code` 已切换为腾讯云真实短信发送；`debug_code` 仅开发态联调使用
 
 ---
 

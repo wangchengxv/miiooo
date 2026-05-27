@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sendVerificationCode, loginWithPhone, loginWithPassword, bindPhone } from '../api/auth';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const QR_CODE_URL = 'https://app.paper.design/file-assets/01KQYRKV5GAPKWF7X9K33912CS/01KR8EAVS6CW9V257SBVP40T1A.png';
+const SHOW_AUTH_DEBUG_CODE = import.meta.env.DEV && import.meta.env.VITE_SHOW_AUTH_DEBUG_CODE !== 'false';
 
 function BrandLogo() {
   return (
@@ -166,13 +167,26 @@ function SendCodeButton({ phone, onStatusChange }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [sending, setSending] = useState(false);
+  const [countdownSeconds, setCountdownSeconds] = useState(0);
+  const [hasRequested, setHasRequested] = useState(false);
 
-  const backgroundColor = pressed ? '#111111' : hovered ? '#1D1E1E' : '#161616';
-  const borderColor = pressed ? '#FFFFFF14' : hovered ? '#FFFFFF1F' : '#FFFFFF0D';
-  const textColor = pressed ? '#FFFFFF99' : hovered ? '#FFFFFF' : '#FFFFFFCC';
+  useEffect(() => {
+    if (countdownSeconds <= 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setCountdownSeconds((value) => Math.max(0, value - 1));
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [countdownSeconds]);
+
+  const disabled = sending || countdownSeconds > 0;
+
+  const backgroundColor = disabled ? '#161616' : pressed ? '#111111' : hovered ? '#1D1E1E' : '#161616';
+  const borderColor = disabled ? '#FFFFFF14' : pressed ? '#FFFFFF14' : hovered ? '#FFFFFF1F' : '#FFFFFF0D';
+  const textColor = disabled ? '#FFFFFF66' : pressed ? '#FFFFFF99' : hovered ? '#FFFFFF' : '#FFFFFFCC';
 
   const handleClick = async () => {
-    if (sending) return;
+    if (disabled) return;
     const normalizedPhone = phone.trim();
     if (!/^\d{11}$/.test(normalizedPhone)) {
       onStatusChange?.({ type: 'error', message: '请输入正确的 11 位手机号后再获取验证码' });
@@ -182,7 +196,10 @@ function SendCodeButton({ phone, onStatusChange }) {
     try {
       setSending(true);
       const result = await sendVerificationCode(normalizedPhone);
-      const debugMessage = result.debugCode ? `，测试验证码：${result.debugCode}` : '';
+      const debugMessage = SHOW_AUTH_DEBUG_CODE && result.debugCode ? `，测试验证码：${result.debugCode}` : '';
+      const nextCountdown = Math.max(1, Math.min(Number(result.expiresIn) || 0, 60));
+      setHasRequested(true);
+      setCountdownSeconds(nextCountdown);
       onStatusChange?.({
         type: 'success',
         message: `${result.message}${debugMessage}`,
@@ -213,20 +230,24 @@ function SendCodeButton({ phone, onStatusChange }) {
         backgroundColor,
         border: `1px solid ${borderColor}`,
         outline: '1px solid #00000080',
-        cursor: 'pointer',
-        transition: 'background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease',
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        opacity: disabled ? 0.72 : 1,
+        transition: 'background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease',
       }}
+      disabled={disabled}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
         setHovered(false);
         setPressed(false);
       }}
-      onMouseDown={() => setPressed(true)}
+      onMouseDown={() => {
+        if (!disabled) setPressed(true);
+      }}
       onMouseUp={() => setPressed(false)}
       onClick={handleClick}
     >
       <div style={{ fontFamily: FONT, color: textColor, fontSize: 12, lineHeight: '16px', transition: 'color 120ms ease' }}>
-        {sending ? '发送中' : '获取'}
+        {sending ? '发送中' : countdownSeconds > 0 ? `${countdownSeconds}s` : hasRequested ? '重新获取' : '获取'}
       </div>
     </button>
   );

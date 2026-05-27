@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     TENCENT_SMS_SDK_APP_ID: str = ""
     TENCENT_SMS_SIGN_NAME: str = ""
     TENCENT_SMS_LOGIN_TEMPLATE_ID: str = ""
+    TENCENT_SMS_REGION: str = "ap-guangzhou"
 
     WECHAT_LOGIN_ENABLED: bool = False
     WECHAT_OPEN_APP_ID: str = ""
