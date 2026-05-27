@@ -1,6 +1,6 @@
 # miioo 项目进度管理文档
 
-> 最后更新：2026-05-26（创作页/资产库视频封面与下载修复）
+> 最后更新：2026-05-26（项目工作流剪辑成片闭环首版迁移完成）
 
 ---
 
@@ -198,6 +198,10 @@ miioo/
   - 黑屏修复：`AssetPickerModal` 组件被多处引用但从未定义，导致 React 渲染崩溃；添加占位实现解除黑屏（待后续接入真实资产选择逻辑）
   - 提示词输入框 `@` 标签颜色污染问题：同名但不同类型的标签（如场景和道具同名）会互相覆盖颜色；确认业务上保证 chars/scenes/props 之间不重名，原逻辑可正常工作，回滚至稳定版本
 - [x] 项目工作流 — 剧本页面响应式修复（2026-05-19）：屏幕宽度 < 1240px 时 InputCard 宽度跟随剧本框收缩（`width: min(700px, 100%)`，移除 `flexShrink: 0`）
+- [x] 项目工作流 — 剧本页分集删除闭环（2026-05-26）：
+  - `ScriptPage.jsx` 左侧分集列表补充删除入口，接入已有 `apiDeleteEpisode(projectId, episodeId)`
+  - 删除当前选中分集后，自动回退到相邻分集；若已删空，则页面状态回退到初始态
+  - 删除入口在剧本生成中 / 主体提取中禁用，避免和进行中的异步流程冲突
 - [x] 项目工作流 — 分镜页面优化（2026-05-19）：
   - 工具栏批量生成按钮合并：原「批量生成分镜图」+「批量生成分镜视频」两个按钮合并为单个「批量生成」按钮，点击打开 BatchImageModal
   - 分镜卡片媒体列空状态悬停按钮优化：移除「本地上传」按钮，仅保留单个蓝色 AI 生成按钮（图片列显示「创作图片」，视频列显示「创作视频」），带 slideUpBounce 弹入动画
@@ -251,7 +255,30 @@ miioo/
   - `backend/app/routers/creation.py` 新增创作视频单个下载与批量 ZIP 下载接口，前端不再绕过后端直连原始视频 URL
   - `src/api/creation.js`、`src/api/assets.js` 统一创作视频下载链路，去掉资产库创作视频下载对 `/api/creation/videos?page_size=100` 的隐式依赖
   - 视频封面兜底改为“仅缩略图可作为图片预览”，无缩略图时在创作页和资产库显示视频占位图标，不再把 `mp4` 地址直接塞进 `<img>`
-- [ ] 项目工作流 — 剪辑成片
+- [x] 创作页 / 分镜页 — Seedance 生视频分辨率参数透传修复（2026-05-26）：
+  - 排查确认前端创作页参数按钮会正确更新本地 `ratio / resolution / duration` 选择，问题出在后端 `video_gen.py` 的 Seedance 上游调用漏传 `resolution`
+  - `backend/app/services/video_gen.py` 已补上 Seedance 请求的 `resolution` 透传，创作页 `POST /api/creation/videos/generate` 与分镜页 `POST /api/projects/{project_id}/storyboards/{storyboard_id}/generate-video` 共用链路同时生效
+  - 修复后，界面选中的分辨率不再只写进任务记录和资产元数据，而会真正带到上游视频模型请求中
+- [x] 项目工作流 — 主体页开始智能分镜闭环打通（2026-05-26）：
+  - `SubjectPage.jsx` 的 `开始智能分镜` 不再只是切换步骤，改为先按当前选中分集调用真实分镜生成接口
+  - `src/api/storyboard.js` 新增 `apiGenerateStoryboardsFromEpisode(projectId, episodeId, model?)`，对接 `POST /api/projects/{projectId}/storyboards/generate`
+  - `Home.jsx` 接收当前 `episodeId` 后再进入分镜页，分镜页沿用已有读取逻辑直接展示新生成结果
+  - 当前仅打通“按当前分集生成分镜”，全项目基于正式主剧本批量生成分镜入口留待后续独立补充
+- [x] 项目工作流 — 剧本页发送按钮补充中断生成（2026-05-26）：
+  - `ScriptPage.jsx` 发送按钮在 `thinking / streaming` 阶段切换为可点击的中断按钮，不再只有发送能力
+  - 沿用现有 `AbortController` 中断流式生成，页面层补最小必要状态承接，不改原有布局与样式结构
+  - 中断时若已收到部分流式内容，会以 `draft` 状态落回当前分集，避免界面退出生成态后内容丢失
+- [x] 项目工作流 — 分镜生成提取逻辑优化（2026-05-26）：
+  - `backend/app/services/storyboard_gen.py` 参考 `BigBanana-AI-Director-feature_prompttemplate` 的思路，新增“剧本节拍提取 -> 目标镜头数规划 -> 二次纠偏”的生成流程
+  - 不再只把整段分集剧本直接交给模型自由拆分，而是先抽取关键剧情节拍并强约束返回精确镜头数量，降低漏提取和跳剧情的概率
+  - 生成结果新增后处理补齐：角色/场景/道具名称缺失时会结合主体库原名回填，镜头数量不足时按剧情节拍补足，避免返回过少镜头
+  - `backend/app/routers/storyboards.py` 会把分集标题、集数透传给生成服务，并将镜头对应的 `beat_refs` 落到 `gen_params` 便于后续排查
+- [x] 项目工作流 — 剪辑成片首版迁移（2026-05-26）：
+  - 参考 `frontendcankao` 项目级导出页，新增 `src/pages/EditPage.jsx` 和 `src/components/edit/` 局部组件，将 `Home.jsx` 的 `edit` 步骤从占位态替换为真实剪辑页
+  - 新增 `src/api/composition.js` 对接 `audio_clips`、`video_clips`、`compositions`，并通过 `src/lib/composition.js` 统一自动时间线、草稿恢复、字幕轨拆分与保存载荷
+  - 首版闭环范围：自动按分镜视频/分镜图生成时间线、补挂配音与字幕、支持素材池追加、保存草稿、提交渲染、轮询结果回显
+  - 补齐 `StoryboardPage.jsx` 顶部「开始剪辑」真实跳转：仅当当前分镜存在已生成视频时解锁并进入 `EditPage.jsx`，从分镜视频资产自然承接到剪辑成片
+  - 当前未纳入复杂拖拽剪辑库与重型时间线编辑，只保留顺序调整、删除片段、字幕文本修改等最小必要能力
 - [ ] 创作页（生图/生视频）
 - [ ] 资产库
 

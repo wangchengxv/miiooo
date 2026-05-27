@@ -6,6 +6,7 @@ import ReactMarkdown from 'react-markdown';
 import { PulsingBorder } from '@paper-design/shaders-react';
 import {
   apiCreateEpisode,
+  apiDeleteEpisode,
   apiGetEpisodes,
   apiUpdateEpisode,
   apiUploadEpisodeScript,
@@ -488,7 +489,7 @@ function ModelSelector({ value, options, width, disabled = false, onChange, plac
   );
 }
 
-function SendButton({ onClick, disabled = false, loading = false }) {
+function SendButton({ onClick, disabled = false, loading = false, stopMode = false }) {
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -549,12 +550,19 @@ function SendButton({ onClick, disabled = false, loading = false }) {
         colorBack="#00000000"
         className="rounded-full flex-1 w-full [box-shadow:#34DDFFB3_0px_0px_4px_2px_inset] bg-neutral-300"
       />
-      {loading ? (
-        <div style={{ position: 'absolute', left: '50%', top: '50%', translate: '-50% -50%', display: 'flex', alignItems: 'center', gap: '3px' }}>
-          {[0, 1, 2].map((index) => (
-            <div key={index} className="thinking-dot" style={{ width: '4px', height: '4px', borderRadius: '9999px', background: '#FFFFFF' }} />
-          ))}
-        </div>
+      {stopMode ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            translate: '-50% -50%',
+            width: '10px',
+            height: '10px',
+            borderRadius: '3px',
+            background: '#FFFFFF',
+          }}
+        />
       ) : (
         <svg width="20" height="20" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style={{ position: 'absolute', left: '50%', top: '50%', translate: '-50% -50%' }}>
           <path d="M8.003 4.7V14" stroke="#FFFFFF" strokeLinecap="round" strokeLinejoin="round" />
@@ -647,6 +655,8 @@ function InputCard({
   onSend,
   width = '700px',
   disabled = false,
+  isGenerating = false,
+  onStop,
   modelOptions = [],
   selectedModel = '',
   onSelectedModelChange,
@@ -664,7 +674,8 @@ function InputCard({
   const handleFileSelect = (newFiles) => setFiles((prev) => [...prev, ...newFiles]);
   const handleRemoveFile = (index) => setFiles((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
 
-  const canSend = !disabled && (text.trim() || files.length > 0);
+  const inputDisabled = disabled || isGenerating;
+  const canSend = !inputDisabled && (text.trim() || files.length > 0);
 
   const handleSend = () => {
     if (!canSend) return;
@@ -674,6 +685,7 @@ function InputCard({
   };
 
   const handleKeyDown = (e) => {
+    if (inputDisabled) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
@@ -703,10 +715,10 @@ function InputCard({
         width,
         ...wrapperStyle,
         boxShadow: '-5px -10px 50px #2DC3E11F',
-        opacity: disabled ? 0.72 : 1,
+        opacity: inputDisabled ? 0.72 : 1,
         overflow: 'visible',
       }}
-      onMouseEnter={() => !disabled && setHovered(true)}
+      onMouseEnter={() => !inputDisabled && setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
       <div
@@ -742,13 +754,13 @@ function InputCard({
           {files.length > 0 && (
             <div style={{ position: 'absolute', left: 0, display: 'flex', alignItems: 'flex-start', gap: '8px', bottom: 'calc(100% + 24px)' }}>
               {files.map((file, index) => (
-                <FileCard key={index} file={file} onRemove={() => handleRemoveFile(index)} disabled={disabled} />
+                <FileCard key={index} file={file} onRemove={() => handleRemoveFile(index)} disabled={inputDisabled} />
               ))}
             </div>
           )}
-          <UploadPlaceholder onFileSelect={handleFileSelect} disabled={disabled} />
+          <UploadPlaceholder onFileSelect={handleFileSelect} disabled={inputDisabled} />
           <textarea
-            disabled={disabled}
+            disabled={inputDisabled}
             className="placeholder:text-[#FFFFFF66]"
             style={{
               flex: 1,
@@ -776,13 +788,18 @@ function InputCard({
               value={selectedModel}
               options={modelOptions}
               width="180px"
-              disabled={disabled || modelOptions.length === 0}
+              disabled={inputDisabled || modelOptions.length === 0}
               onChange={onSelectedModelChange}
               placeholder={modelOptions.length === 0 ? '请先配置对话模型' : '请选择模型'}
             />
-            <ModelSelector value={MODEL_OPTIONS_2[0]} options={MODEL_OPTIONS_2} width="140px" disabled={disabled} />
+            <ModelSelector value={MODEL_OPTIONS_2[0]} options={MODEL_OPTIONS_2} width="140px" disabled={inputDisabled} />
           </div>
-          <SendButton onClick={handleSend} disabled={!canSend} loading={disabled} />
+          <SendButton
+            onClick={isGenerating ? onStop : handleSend}
+            disabled={isGenerating ? typeof onStop !== 'function' : !canSend}
+            loading={isGenerating}
+            stopMode={isGenerating}
+          />
         </div>
       </div>
     </div>
@@ -814,55 +831,104 @@ function ScriptEmptyState({ onSend, modelOptions, selectedModel, onSelectedModel
   );
 }
 
-function EpisodeItem({ title, level, isSelected, onClick }) {
+function EpisodeItem({ title, level, isSelected, onClick, onDelete, deleteDisabled = false, deleting = false }) {
   const [hovered, setHovered] = useState(false);
+  const [deleteHovered, setDeleteHovered] = useState(false);
+  const showDelete = hovered || isSelected || deleting;
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
+    <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{
         display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'flex-start',
-        justifyContent: 'center',
+        alignItems: 'center',
         height: '36px',
-        paddingLeft: '16px',
-        paddingRight: '16px',
         borderRadius: '8px',
         alignSelf: 'stretch',
         flexShrink: 0,
-        cursor: 'pointer',
         backgroundColor: isSelected ? '#FFFFFF0D' : hovered ? '#FFFFFF0A' : 'transparent',
         transition: 'background-color 0.15s',
-        border: 'none',
-        outline: 'none',
-        textAlign: 'left',
       }}
     >
-      <span
+      <button
+        type="button"
+        onClick={onClick}
         style={{
-          fontFamily: FONT,
-          fontSize: '14px',
-          lineHeight: '18px',
-          color: isSelected ? '#FFFFFF' : '#FFFFFF99',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          maxWidth: '100%',
-          transition: 'color 0.15s',
-          paddingLeft: level === 2 ? '16px' : '0px',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          justifyContent: 'center',
+          height: '36px',
+          paddingLeft: '16px',
+          paddingRight: '8px',
+          alignSelf: 'stretch',
+          flex: 1,
+          flexShrink: 0,
+          cursor: 'pointer',
+          background: 'transparent',
+          border: 'none',
+          outline: 'none',
+          textAlign: 'left',
         }}
       >
-        {title}
-      </span>
-    </button>
+        <span
+          style={{
+            fontFamily: FONT,
+            fontSize: '14px',
+            lineHeight: '18px',
+            color: isSelected ? '#FFFFFF' : '#FFFFFF99',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            maxWidth: '100%',
+            transition: 'color 0.15s',
+            paddingLeft: level === 2 ? '16px' : '0px',
+          }}
+        >
+          {title}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        disabled={deleteDisabled}
+        onClick={(event) => {
+          event.stopPropagation();
+          onDelete?.();
+        }}
+        onMouseEnter={() => !deleteDisabled && setDeleteHovered(true)}
+        onMouseLeave={() => setDeleteHovered(false)}
+        style={{
+          width: '28px',
+          height: '28px',
+          marginRight: '8px',
+          borderRadius: '6px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flexShrink: 0,
+          border: 'none',
+          background: deleteHovered && !deleteDisabled ? '#FFFFFF12' : 'transparent',
+          cursor: deleteDisabled ? 'not-allowed' : 'pointer',
+          opacity: showDelete ? (deleteDisabled && !deleting ? 0.35 : 1) : 0,
+          pointerEvents: showDelete || deleting ? 'auto' : 'none',
+          transition: 'opacity 0.15s, background 0.15s',
+          outline: 'none',
+          padding: 0,
+        }}
+        aria-label={deleting ? '删除中' : `删除${title}`}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M4.667 4.667L11.333 11.333" stroke={deleting ? '#FFFFFF' : '#FFFFFF80'} strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4.667 11.333L11.333 4.667" stroke={deleting ? '#FFFFFF' : '#FFFFFF80'} strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </div>
   );
 }
 
-function EpisodeList({ outline, selectedIndex, onSelect, loading = false }) {
+function EpisodeList({ outline, selectedIndex, onSelect, onDelete, deletingEpisodeId = '', deleteDisabled = false, loading = false }) {
   return (
     <div
       style={{
@@ -883,7 +949,16 @@ function EpisodeList({ outline, selectedIndex, onSelect, loading = false }) {
       <div style={{ display: 'flex', flexDirection: 'column', alignSelf: 'stretch', gap: '4px' }}>
         {outline.length > 0 ? (
           outline.map((item, index) => (
-            <EpisodeItem key={`${item.level}-${item.offset}-${index}`} title={item.title} level={item.level} isSelected={index === selectedIndex} onClick={() => onSelect(index)} />
+            <EpisodeItem
+              key={`${item.id || item.offset}-${item.level}-${index}`}
+              title={item.title}
+              level={item.level}
+              isSelected={index === selectedIndex}
+              onClick={() => onSelect(index)}
+              onDelete={() => onDelete?.(item.id)}
+              deleteDisabled={deleteDisabled}
+              deleting={deletingEpisodeId === item.id}
+            />
           ))
         ) : loading ? (
           [0, 1, 2].map((index) => (
@@ -1454,6 +1529,7 @@ export default function ScriptPage({
   const [streamingIndexLocal, setStreamingIndexLocal] = useState(0);
   const [draftContent, setDraftContent] = useState('');
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [deletingEpisodeId, setDeletingEpisodeId] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [extractingSubjects, setExtractingSubjects] = useState(false);
   const [chatModelOptions, setChatModelOptions] = useState([]);
@@ -1462,6 +1538,8 @@ export default function ScriptPage({
   const renderedContentRef = useRef(null);
   const editorContentRef = useRef(null);
   const streamAbortRef = useRef(null);
+  const activeStreamEpisodeRef = useRef(null);
+  const activeStreamContentRef = useRef('');
 
   const episodes = episodesProp !== undefined ? episodesProp : episodesLocal;
   const selectedEpisodeId = selectedEpisodeIdProp !== undefined ? selectedEpisodeIdProp : selectedEpisodeIdLocal;
@@ -1588,6 +1666,10 @@ export default function ScriptPage({
     });
   }, [setEpisodes]);
 
+  const handleStopGenerating = useCallback(() => {
+    streamAbortRef.current?.abort();
+  }, []);
+
   const handleSend = useCallback(async (text, files, model) => {
     const prompt = text.trim();
     if (!projectId || (!prompt && files.length === 0)) return;
@@ -1629,6 +1711,8 @@ export default function ScriptPage({
 
       streamAbortRef.current?.abort();
       streamAbortRef.current = new AbortController();
+      activeStreamEpisodeRef.current = targetEpisode;
+      activeStreamContentRef.current = '';
 
       setStreamingIndex(0);
       setPhase('thinking');
@@ -1654,6 +1738,7 @@ export default function ScriptPage({
             content: fullContent,
             status: 'draft',
           }));
+          activeStreamContentRef.current = fullContent;
         },
       });
 
@@ -1668,13 +1753,36 @@ export default function ScriptPage({
       setStreamingIndex(persistedEpisode.content.length);
       setPhase('view');
     } catch (error) {
-      if (error?.name === 'AbortError') return;
+      if (error?.name === 'AbortError') {
+        const activeEpisode = activeStreamEpisodeRef.current;
+        const partialContent = activeStreamContentRef.current;
+
+        if (activeEpisode?.id && partialContent) {
+          try {
+            const draftEpisode = await apiUpdateEpisode(projectId, activeEpisode.id, {
+              content: partialContent,
+              status: 'draft',
+            });
+            updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, draftEpisode));
+            setSelectedEpisodeId(draftEpisode.id);
+            setDraftContent(draftEpisode.content);
+            setStreamingIndex(draftEpisode.content.length);
+          } catch (persistError) {
+            console.error('保存中断剧本草稿失败', persistError);
+          }
+        }
+
+        setPhase('view');
+        return;
+      }
 
       console.error('处理剧本失败', error);
       setErrorMessage(error.message || '处理剧本失败');
       setPhase(episodes.length ? 'view' : 'initial');
     } finally {
       streamAbortRef.current = null;
+      activeStreamEpisodeRef.current = null;
+      activeStreamContentRef.current = '';
     }
   }, [
     episodes,
@@ -1779,6 +1887,54 @@ export default function ScriptPage({
     }
   }, [episodes, phase, setPhase, setSelectedEpisodeId, setStreamingIndex]);
 
+  const handleDeleteEpisode = useCallback(async (episodeId) => {
+    if (!projectId || !episodeId) return;
+
+    const targetEpisodeIndex = episodes.findIndex((episode) => episode.id === episodeId);
+    const targetEpisode = targetEpisodeIndex >= 0 ? episodes[targetEpisodeIndex] : null;
+    if (!targetEpisode) return;
+
+    const confirmed = window.confirm(`确认删除 ${targetEpisode.title} 吗？此操作不可恢复。`);
+    if (!confirmed) return;
+
+    setErrorMessage('');
+    setDeletingEpisodeId(episodeId);
+
+    try {
+      await apiDeleteEpisode(projectId, episodeId);
+
+      const remainingEpisodes = episodes.filter((episode) => episode.id !== episodeId);
+      updateEpisodes(remainingEpisodes);
+
+      if (selectedEpisodeId === episodeId) {
+        const fallbackEpisode =
+          remainingEpisodes[Math.max(targetEpisodeIndex - 1, 0)] ||
+          remainingEpisodes[0] ||
+          null;
+
+        setSelectedEpisodeId(fallbackEpisode?.id || null);
+        setDraftContent(fallbackEpisode?.content || '');
+        setStreamingIndex(0);
+        setPhase(fallbackEpisode ? 'view' : 'initial');
+        setHasStarted(Boolean(fallbackEpisode));
+      }
+    } catch (error) {
+      console.error('删除分集失败', error);
+      setErrorMessage(error.message || '删除分集失败');
+    } finally {
+      setDeletingEpisodeId('');
+    }
+  }, [
+    episodes,
+    projectId,
+    selectedEpisodeId,
+    setHasStarted,
+    setPhase,
+    setSelectedEpisodeId,
+    setStreamingIndex,
+    updateEpisodes,
+  ]);
+
   return (
     <div
       style={{
@@ -1811,6 +1967,9 @@ export default function ScriptPage({
             outline={episodeItems}
             selectedIndex={selectedEpisodeIndex}
             onSelect={handleSelectEpisode}
+            onDelete={handleDeleteEpisode}
+            deletingEpisodeId={deletingEpisodeId}
+            deleteDisabled={loadingEpisodes || extractingSubjects || phase === 'thinking' || phase === 'streaming' || Boolean(deletingEpisodeId)}
             loading={loadingEpisodes}
           />
 
@@ -1848,7 +2007,8 @@ export default function ScriptPage({
                 <InputCard
                   onSend={handleSend}
                   width="min(700px, 100%)"
-                  disabled={phase === 'thinking' || phase === 'streaming'}
+                  isGenerating={phase === 'thinking' || phase === 'streaming'}
+                  onStop={handleStopGenerating}
                   modelOptions={chatModelOptions}
                   selectedModel={selectedChatModel}
                   onSelectedModelChange={setSelectedChatModel}

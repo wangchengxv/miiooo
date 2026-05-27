@@ -393,6 +393,20 @@ export async function apiGetShots(projectId, episodeId) {
   return Array.isArray(response) ? response.map(normalizeStoryboard) : [];
 }
 
+export async function apiGenerateStoryboardsFromEpisode(projectId, episodeId, model) {
+  if (!projectId || !episodeId) return [];
+
+  const response = await apiRequest(`/api/projects/${projectId}/storyboards/generate`, {
+    method: 'POST',
+    body: {
+      episode_id: episodeId,
+      model: model || undefined,
+    },
+  });
+
+  return Array.isArray(response) ? response.map(normalizeStoryboard) : [];
+}
+
 export async function apiUploadFile(projectId, shotId, file) {
   const formData = new FormData();
   formData.append('file', file);

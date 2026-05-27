@@ -1311,6 +1311,7 @@ class VideoGenService:
                 reference_mode=normalized_reference_mode,
                 model=model,
                 duration=duration,
+                resolution=resolution,
                 reference_video_url=normalized_reference_video_url,
                 reference_audio_url=normalized_reference_audio_url,
                 ratio=ratio,
@@ -1512,6 +1513,7 @@ class VideoGenService:
         reference_mode: str | None = None,
         model: str = "doubao-seedance-2.0",
         duration: float | str = 5.0,
+        resolution: str | None = None,
         reference_video_url: str | None = None,
         reference_audio_url: str | None = None,
         ratio: str | None = None,
@@ -1553,6 +1555,8 @@ class VideoGenService:
             "duration": normalized_duration,
             "watermark": False if watermark is None else watermark,
         }
+        if resolution:
+            payload["resolution"] = resolution
         if generate_mode:
             payload["generate_mode"] = generate_mode
 

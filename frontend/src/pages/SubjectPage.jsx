@@ -19,6 +19,7 @@ import {
   apiUploadSubjectReferenceImage,
   apiUpdateSubject,
 } from '../api/subject';
+import { apiGenerateStoryboardsFromEpisode } from '../api/storyboard';
 import {
   buildImageCapabilityCorrectionMessage,
   resolveImageSelection,
@@ -1936,6 +1937,7 @@ export default function SubjectPage({
   const [modelOptions, setModelOptions] = useState([]);
   const [voiceOptions, setVoiceOptions] = useState([]);
   const [toast, setToast] = useState(null);
+  const [isStartingStoryboard, setIsStartingStoryboard] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -2161,6 +2163,31 @@ export default function SubjectPage({
     }
   }
 
+  async function handleStartStoryboard() {
+    if (isStartingStoryboard) return;
+
+    if (!projectId) {
+      showToast('项目不存在，无法生成分镜', 'warning');
+      return;
+    }
+
+    if (!activeEpisode) {
+      showToast('请先选择分集', 'warning');
+      return;
+    }
+
+    setIsStartingStoryboard(true);
+    try {
+      const createdStoryboards = await apiGenerateStoryboardsFromEpisode(projectId, activeEpisode);
+      showToast(`已生成 ${createdStoryboards.length} 个分镜`);
+      onStartStoryboard?.(activeEpisode);
+    } catch (error) {
+      showToast(error?.message || '自动生成分镜失败', 'warning');
+    } finally {
+      setIsStartingStoryboard(false);
+    }
+  }
+
   return (
     <div
       className="bg-neutral-200 rounded-[16px] border border-solid border-[#FFFFFF14] overflow-hidden"
@@ -2183,7 +2210,7 @@ export default function SubjectPage({
         addLabel={`添加${TABS.find((t) => t.key === activeTab)?.label ?? '主体'}`}
         onAddChar={handleAdd}
         onBatchGen={() => setBatchGenOpen(true)}
-        onStartStoryboard={onStartStoryboard}
+        onStartStoryboard={handleStartStoryboard}
         tabLabel={TABS.find((t) => t.key === activeTab)?.label ?? '主体'}
       />
 

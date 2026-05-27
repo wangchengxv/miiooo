@@ -85,6 +85,46 @@
 
 ---
 
+### 6.1 主体页面 — 开始智能分镜未接通 `SubjectPage.jsx` + `Home.jsx`
+
+**问题：**
+- 主体页工具栏 `开始智能分镜` 按钮原先只执行步骤切换到分镜页
+- 当前页已维护 `activeEpisode`，但点击时没有调用 `POST /projects/{projectId}/storyboards/generate`
+- 导致用户以为会“从当前分集剧本自动生成分镜”，实际只是空跳转
+
+**缺失接口：** `POST /projects/{projectId}/storyboards/generate`  
+**状态：** ✅ 已修复（2026-05-26）
+- `src/api/storyboard.js` 新增 `apiGenerateStoryboardsFromEpisode(projectId, episodeId, model?)`
+- `SubjectPage.jsx` 点击 `开始智能分镜` 时会校验当前分集并先生成分镜，成功后再跳转
+- `Home.jsx` 改为接收当前 `episodeId` 并切换到对应分镜页上下文
+- `backend/app/services/storyboard_gen.py` 已补充“剧本节拍提取 + 目标镜头数规划 + 结果纠偏”，改善长段剧本下的漏提取问题
+- 后端现在会强约束返回精确镜头数，并把每个镜头对应的 `beat_refs` 落入 `gen_params`，便于后续排查某段剧本是否被覆盖
+
+---
+
+### 6.2 项目工作流 — 剪辑成片 `Home.jsx` + `EditPage.jsx`
+
+**问题：**
+- `Home.jsx` 的 `edit` 步骤原先仅渲染 `EditStepPlaceholder`，用户进入剪辑步骤后没有真实功能闭环
+- 虽然后端已提供 `audio_clips`、`video_clips`、`compositions`、`exports` 能力，但前端没有统一适配层，也没有时间线草稿恢复与导出入口
+- 导致项目工作流停在分镜，无法完成“分镜素材 -> 时间线 -> 保存草稿 -> 提交渲染 -> 结果回显”的最后一跳
+
+**涉及接口：**
+- `GET /api/projects/{projectId}/audio-clips`
+- `GET /api/projects/{projectId}/video-clips`
+- `GET/POST/PATCH /api/projects/{projectId}/compositions`
+- `POST /api/projects/{projectId}/compositions/{compositionId}/render`
+
+**状态：** ✅ 已修复（2026-05-26）
+- 新增 `src/api/composition.js`，统一封装 `audio_clips / video_clips / compositions` 适配层
+- 新增 `src/lib/composition.js`，负责自动时间线生成、已有草稿恢复、字幕轨拆分与保存载荷归一化
+- 新增 `src/pages/EditPage.jsx` 与 `src/components/edit/` 局部组件，完成项目级轻剪辑闭环
+- `Home.jsx` 已将 `edit` 步骤从占位组件切换为真实剪辑页面
+- `StoryboardPage.jsx` 顶部「开始剪辑」现已接到真实步骤切换，并增加“至少存在一个分镜视频”校验，避免用户从分镜空跳转到剪辑页
+- 当前首版范围聚焦自动时间线、素材池追加、保存草稿、提交渲染、轮询回显；复杂拖拽剪辑器留待后续
+
+---
+
 ## P1 — 用户数据（影响个人信息持久化）
 
 ### 7. 个人资料 — `ProfileModal.jsx`
@@ -241,6 +281,7 @@
 | 4 | P0 | 分镜页面 | `StoryboardPage.jsx` | ✅ 占位完成 |
 | 5 | P0 | 初始镜头数据写死 | `StoryboardPage.jsx` | ⬜ 待修复 |
 | 6 | P0 | 生成按钮未接通 | `SubjectPage.jsx` | ⬜ 待修复 |
+| 6.2 | P0 | 剪辑成片占位未接通 | `Home.jsx` + `EditPage.jsx` + `src/api/composition.js` | ✅ 已修复 |
 | 7 | P1 | 个人资料 | `ProfileModal.jsx` | ✅ 占位完成 |
 | 8 | P1 | 账户菜单 | `AccountMenu.jsx` | ✅ 占位完成 |
 | 9 | P1 | 首页数据 | `Home.jsx` | ✅ 函数已封装 |

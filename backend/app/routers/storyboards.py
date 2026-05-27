@@ -522,6 +522,8 @@ async def _generate_storyboards_for_episode(
             base_url=base_url,
             model=model,
             visual_style=visual_style,
+            episode_title=episode.title,
+            episode_number=episode.episode_number,
         )
     except Exception as e:
         raise HTTPException(
@@ -589,7 +591,8 @@ async def _generate_storyboards_for_episode(
                     "characters": raw_characters,
                     "scene": scene_name,
                     "props": raw_props,
-                }
+                },
+                "beat_refs": shot.get("beat_refs") or [],
             },
             sort_order=idx,
         )

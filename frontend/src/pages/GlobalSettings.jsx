@@ -586,7 +586,8 @@ export default function GlobalSettings({ projectName = '这里是项目名称', 
     sceneCount,
     propCount,
     episodeCount: displayEpisodes.length,
-  }), [characterCount, sceneCount, propCount, displayEpisodes.length])
+    videoCount: assetCounts.video || 0,
+  }), [characterCount, sceneCount, propCount, displayEpisodes.length, assetCounts.video])
 
   const ratioLabel = project?.ratio || project?.aspectRatio || '16:9'
   const styleLabel = project?.styleLabel || project?.style || project?.visualStyle || '未设置'

@@ -19,6 +19,7 @@ import ProjectList from './ProjectList';
 import GlobalSettings from './GlobalSettings';
 import SubjectPage from './SubjectPage';
 import StoryboardPage from './StoryboardPage';
+import EditPage from './EditPage';
 import AssetsPage from './AssetsPage';
 import CreationPage from './CreationPage';
 
@@ -982,50 +983,6 @@ function WorkflowHeadbar({ activeStep, onStepChange, unlockedSteps, isLoggedIn, 
   );
 }
 
-function EditStepPlaceholder({ projectName }) {
-  return (
-    <div
-      style={{
-        flex: '1 1 0%',
-        overflow: 'auto',
-        padding: '0px 24px 24px 0px',
-        height: '100%',
-        boxSizing: 'border-box',
-      }}
-    >
-      <div
-        style={{
-          borderRadius: '16px',
-          padding: '24px',
-          background: '#161616',
-          border: '1px solid #FFFFFF14',
-          minHeight: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '12px',
-            textAlign: 'center',
-          }}
-        >
-          <span style={{ fontFamily: "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif", fontSize: '20px', lineHeight: '28px', color: '#FFFFFF' }}>
-            剪辑工作区
-          </span>
-          <span style={{ fontFamily: "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif", fontSize: '14px', lineHeight: '22px', color: '#FFFFFF99', maxWidth: '420px' }}>
-            {projectName ? `项目「${projectName}」已可进入剪辑步骤，后续可在此承接剪辑成片能力。` : '当前项目已可进入剪辑步骤，后续可在此承接剪辑成片能力。'}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export default function Home({ onProjectCreated }) {
   const [activeKey, setActiveKey] = useState('home');
   const [bottomActiveKey, setBottomActiveKey] = useState(null);
@@ -1046,6 +1003,7 @@ export default function Home({ onProjectCreated }) {
   const [sharedProps, setSharedProps] = useState(null);
   const [scriptEpisodes, setScriptEpisodes] = useState([]);
   const [scriptSelectedEpisodeId, setScriptSelectedEpisodeId] = useState(null);
+  const [editStepReady, setEditStepReady] = useState(false);
   const [scriptPhase, setScriptPhase] = useState('initial');
   const [scriptHasStarted, setScriptHasStarted] = useState(false);
   const [scriptStreamingIndex, setScriptStreamingIndex] = useState(0);
@@ -1069,9 +1027,23 @@ export default function Home({ onProjectCreated }) {
     const propCount = Array.isArray(sharedProps) ? sharedProps.length : (activeProjectOverviewSummary?.propCount || 0);
     const episodeCount = scriptEpisodes.length || activeProjectOverviewSummary?.episodeCount || 0;
     const hasProjectWorkflowContent = [characterCount, sceneCount, propCount, episodeCount].some((count) => Number(count) > 0);
+    const hasGeneratedStoryboardVideo =
+      editStepReady ||
+      Number(activeProjectOverviewSummary?.videoCount || 0) > 0 ||
+      Object.values(episodeStatuses).some((status) => status === 'generated' || status === 'edited');
+    const nextUnlockedSteps = new Set();
 
-    return new Set(hasProjectWorkflowContent ? LOCKABLE_WORKFLOW_STEPS : []);
-  }, [activeProjectOverviewSummary, sharedChars, sharedScenes, sharedProps, scriptEpisodes]);
+    if (hasProjectWorkflowContent) {
+      nextUnlockedSteps.add('subject');
+      nextUnlockedSteps.add('storyboard');
+    }
+
+    if (hasGeneratedStoryboardVideo) {
+      nextUnlockedSteps.add('edit');
+    }
+
+    return nextUnlockedSteps;
+  }, [activeProjectOverviewSummary, editStepReady, episodeStatuses, sharedChars, sharedScenes, sharedProps, scriptEpisodes]);
 
   const loadProjects = async () => {
     try {
@@ -1259,6 +1231,7 @@ export default function Home({ onProjectCreated }) {
       sceneCount: Number(summary?.sceneCount) || 0,
       propCount: Number(summary?.propCount) || 0,
       episodeCount: Number(summary?.episodeCount) || 0,
+      videoCount: Number(summary?.videoCount) || 0,
     };
 
     setProjectOverviewSummaries((prev) => {
@@ -1267,7 +1240,8 @@ export default function Home({ onProjectCreated }) {
         currentSummary?.characterCount === nextSummary.characterCount &&
         currentSummary?.sceneCount === nextSummary.sceneCount &&
         currentSummary?.propCount === nextSummary.propCount &&
-        currentSummary?.episodeCount === nextSummary.episodeCount
+        currentSummary?.episodeCount === nextSummary.episodeCount &&
+        currentSummary?.videoCount === nextSummary.videoCount
       ) {
         return prev;
       }
@@ -1457,6 +1431,7 @@ export default function Home({ onProjectCreated }) {
     setSharedProps(null);
     setScriptEpisodes([]);
     setScriptSelectedEpisodeId(null);
+    setEditStepReady(false);
     setScriptPhase('initial');
     setScriptHasStarted(false);
     setScriptStreamingIndex(0);
@@ -1654,7 +1629,8 @@ export default function Home({ onProjectCreated }) {
                 onScenesChange={setSharedScenes}
                 props={sharedProps}
                 onPropsChange={setSharedProps}
-                onStartStoryboard={() => {
+                onStartStoryboard={(episodeId) => {
+                  setScriptSelectedEpisodeId(episodeId || null);
                   setActiveStep('storyboard');
                 }}
               />
@@ -1673,11 +1649,17 @@ export default function Home({ onProjectCreated }) {
                     if (prev[episodeIndex] === 'generated' || prev[episodeIndex] === 'edited') return prev;
                     return { ...prev, [episodeIndex]: 'generated' };
                   });
+                  setEditStepReady(true);
                 }}
+                onEditingReadyChange={setEditStepReady}
+                onStartEdit={() => setActiveStep('edit')}
               />
             )}
             {activeKey === 'project' && activeProject && activeStep === 'edit' && (
-              <EditStepPlaceholder projectName={activeProject.name} />
+              <EditPage
+                projectId={activeProject.id}
+                projectName={activeProject.name}
+              />
             )}
             {activeKey === 'assets' && (
               <AssetsPage

@@ -4860,7 +4860,9 @@ export default function StoryboardPage({
   episodes = EPISODES,
   selectedEpisodeId = null,
   onUnlockStep,
+  onEditingReadyChange,
   onVideoGenerated,
+  onStartEdit,
 }) {
   const availableEpisodes = episodes.length > 0 ? episodes : EPISODES;
   const [shots, setShots] = useState([]);
@@ -4888,6 +4890,10 @@ export default function StoryboardPage({
 
   const activeEpisodeIndex = availableEpisodes.findIndex(
     (episode) => getEpisodeValue(episode) === activeEpisodeId,
+  );
+  const hasGeneratedVideoShots = useMemo(
+    () => shots.some((shot) => Boolean(shot?.storyboardVideo?.url)),
+    [shots],
   );
 
   function showToast(msg, type = 'success') {
@@ -5049,12 +5055,24 @@ export default function StoryboardPage({
   }
 
   function handleStartEdit() {
-    showToast('剪辑功能即将上线', 'warning');
+    if (!hasGeneratedVideoShots) {
+      showToast('请先生成至少一个分镜视频，再进入剪辑成片', 'warning');
+      return;
+    }
+
+    onStartEdit?.();
   }
 
   useEffect(() => {
     if (shots.length > 0) onUnlockStep?.('storyboard');
   }, [shots.length]);
+
+  useEffect(() => {
+    onEditingReadyChange?.(hasGeneratedVideoShots);
+    if (hasGeneratedVideoShots) {
+      onUnlockStep?.('edit');
+    }
+  }, [hasGeneratedVideoShots, onEditingReadyChange, onUnlockStep]);
 
   async function updateShot(id, next) {
     const nextShot = next?.__skipRemoteUpdate
