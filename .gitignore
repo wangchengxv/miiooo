@@ -1,1 +1,9 @@
 node_modules/
+
+# local secrets and dumps
+backend/.env
+backend/db_dumps/*.sql
+
+# local noise
+.DS_Store
+**/.DS_Store
