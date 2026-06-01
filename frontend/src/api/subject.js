@@ -161,10 +161,14 @@ function normalizeModel(model) {
 function normalizeVoice(voice) {
   const voiceId = voice?.voice_id || '';
   const originalName = voice?.name || '';
+  const provider = String(voice?.provider || '').toLowerCase();
+  const shouldLocalizeMiniMaxName = provider.includes('minimax') || provider === 'aiping';
   return {
     id: voice?.id || '',
     voiceId,
-    name: getMiniMaxLocalizedVoiceName(voiceId, originalName),
+    name: shouldLocalizeMiniMaxName
+      ? getMiniMaxLocalizedVoiceName(voiceId, originalName)
+      : (originalName || voiceId),
     originalName,
     gender: voice?.gender || '',
     ageGroup: voice?.age_group || '',
@@ -403,6 +407,9 @@ export async function apiGetOfficialVoices(filters = {}) {
 
   if (filters.language) {
     searchParams.set('language', filters.language);
+  }
+  if (filters.provider) {
+    searchParams.set('provider', filters.provider);
   }
 
   const queryString = searchParams.toString();

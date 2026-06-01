@@ -1,6 +1,6 @@
 # miioo 项目进度管理文档
 
-> 最后更新：2026-06-01（补充 CI/CD 自动化基础设施首版）
+> 最后更新：2026-06-01（补充官方 Vidu API 配置卡片与一 key 多模型复用）
 
 ---
 
@@ -379,6 +379,12 @@ miioo/
   - `backend/app/routers/models.py` 已补 AI Ping 预置模型兜底同步；旧账号若已有 AI Ping provider 但还没模型，重新打开 API 配置也能自动回补 `MiniMax-Speech-2.8-hd`
   - `frontend/src/api/config.js` 已改为优先走 `aiping-setup`，并在首次保存且本地模型列表为空时保留后端预置模型，不再被前端空列表反删
   - `src/components/ApiConfigModal.jsx` 的 AI Ping 配置说明已同步更新为真实自动配置口径；当前遗留是页面音色列表仍主要来自 `voices` 表，若后续要展示更多 AI Ping 官方音色，还需继续补音色数据源
+- [x] API 配置 / Vidu 官方 — 独立卡片与一 key 多模型复用打通（2026-06-01）：
+  - `src/components/ApiConfigModal.jsx` 已把 `Vidu` 提升为 API 配置页推荐区第三张固定卡片，交互对标 `OneLinkAI / AI Ping`，仅补最小必要状态与子弹层逻辑，不改现有样式结构
+  - `src/api/config.js` 已新增 `Vidu` 独立 provider 识别、聚合和保存逻辑；保存时优先走 `POST /api/providers/vidu-setup`，并承接后端同步返回的官方图片/视频模型
+  - `ApiConfigModal` 的 `Vidu` 子配置弹层现支持 API Key 保存、连接测试、图片/视频模型查看，以及对模型做启用、禁用、设为默认、手动补充等最小必要管理
+  - 本次闭环口径为“一个官方 `Vidu API Key` 对多个官方 Vidu 图片/视频模型复用”，页面层继续只消费聚合后的 `providers + models` 结果，不直接感知后端字段细节
+  - 当前遗留：实际前后端联调验收由人工继续执行；若后续还要补更细的官方参数说明或模型能力文案，可继续在 `model_capabilities` 与页面 `?` 提示中扩展
 - [x] 配音链路 / AI Ping — MiniMax-Speech-2.8-hd 官方参数补齐（2026-05-28）：
   - 参考 `MiniMax-Speech-2.8-hd-api.md` 官方文档，后端同步配音链路已补充 `voice_setting / audio_setting / pronunciation_dict / timbre_weights / language_boost / voice_modify / subtitle_* / output_format / aigc_watermark` 等可选字段承接
   - 保持现有中转供应商路由不变，仍通过当前 `AI Ping` 供应商代理地址发起请求，只扩展请求体和响应解析，不改页面调用地址
@@ -486,6 +492,10 @@ miioo/
   - 新增 `.github/workflows/deploy-backend.yml`，采用 `workflow_dispatch + SSH` 的受控发布方式，统一后端拉代码、安装依赖、执行 `alembic upgrade head` 与重启命令
   - 新增 `docs/CI-CD-自动化方案.md`，沉淀当前设计思路、Secrets 配置项、推荐发布策略与后续增强方向
   - 本次打通页面/模块闭环为“仓库级自动化构建、校验、部署流程”，主要改动层落在 GitHub Actions 与工程文档；当前遗留是后端尚无完整 `pytest` 测试与容器化部署，下一步更适合继续补后端测试与 staging 环境
+- [x] 创作页 — 异常/未落库结果卡片删除兜底（2026-06-01）：
+  - `src/pages/CreationPage.jsx` 的单卡删除与批量删除现会优先解析真实后端资源 ID；图片/视频异常卡片若未拿到可删的资产 UUID，不再硬调删除接口
+  - 对应“模型未成功返回、卡片仍展示但删除失败”的场景，前端会直接把该异常卡片从当前列表移除；若后端已不存在该资源，也会按本地移除兜底并刷新列表
+  - 本次改动只补创作结果区删除逻辑，不调整原有卡片样式、布局和按钮结构
 - [x] 创作模块 / 项目模块 — 图片多张生成实际只返回 1 张修复（2026-06-01）：
   - 排查确认：前端创作页、项目主体页、分镜页与项目工作台的 `count` / `image_count` 参数链路本身都已透传到后端路由，真正缺口落在公共后端图片生成服务 `backend/app/services/image_gen.py`
   - 问题根因：`doubao-*` 图片模型调用 OneLinkAI 图片生成接口时，payload 漏传上游数量字段 `n`，导致页面即使选择 2-4 张，上游仍按默认 1 张执行

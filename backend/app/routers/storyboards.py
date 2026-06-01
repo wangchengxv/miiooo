@@ -44,7 +44,7 @@ from app.services.media_storage import (
 )
 from app.services.project_script_service import finalize_project_script, get_or_create_project_script
 from app.services.video_gen import video_gen_service
-from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
+from app.services.user_api_key import get_user_api_key, get_user_model_provider_runtime
 from app.services.visual_styles import append_visual_styles, resolve_visual_style_text
 
 router = APIRouter()
@@ -852,11 +852,6 @@ async def generate_storyboard_video(
     if not prompt:
         raise HTTPException(status_code=400, detail="无可用提示词")
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key")
-
-    _, default_video_watermark = await get_user_onelink_watermark_defaults(user.id, db)
     stored_gen_params = sb.gen_params or {}
     requested_model = req.model or await _get_default_video_model(user.id, db)
     model = await resolve_user_model(
@@ -866,6 +861,15 @@ async def generate_storyboard_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="video",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置视频模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, _, default_video_watermark = provider_runtime
     explicit_first_frame = req.first_frame_url
     first_frame = explicit_first_frame or sb.image_url
     last_frame = req.last_frame_url
@@ -950,8 +954,6 @@ async def generate_storyboard_video(
         if not effective_last_frame and secondary_reference_image:
             effective_last_frame = secondary_reference_image
     ratio = validated["ratio"] or ratio
-
-    api_key, base_url = key_data
 
     try:
         result_data = await video_gen_service.generate(
@@ -1466,12 +1468,6 @@ async def generate_storyboard_image(
     if not prompt:
         raise HTTPException(status_code=400, detail="请提供生成提示词或先填写画面描述")
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-
-    api_key, base_url = key_data
-
     enhanced_prompt = await append_visual_styles(prompt, [project.visual_style], user.id, db)
     requested_model = req.model or await _get_default_image_model(user.id, db)
     model = await resolve_user_model(
@@ -1481,6 +1477,15 @@ async def generate_storyboard_image(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="image",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置图片模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, _, _ = provider_runtime
     request_reference_images = _resolve_reference_images(req.model_dump())
     reference_images = request_reference_images or list(sb.reference_image_urls or [])
     validated = validate_image_request(

@@ -476,6 +476,7 @@ export async function apiGetCreationVoices(filters = {}) {
   const response = source === 'official'
     ? await apiGetOfficialVoices({
       language: filters.language,
+      provider: filters.provider,
     })
     : await apiGetVoices({
       tab: filters.tab,

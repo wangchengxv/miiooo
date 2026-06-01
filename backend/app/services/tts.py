@@ -1,9 +1,18 @@
 import base64
 import binascii
 import re
+import uuid
 
 import httpx
 
+from app.services.volcengine_voice_runtime import (
+    VOLCENGINE_VOICE_DEFAULT_ENCODING,
+    build_volcengine_voice_headers,
+    build_volcengine_voice_payload,
+    parse_volcengine_voice_runtime,
+    resolve_volcengine_voice_request_url,
+    validate_volcengine_voice_credentials,
+)
 from app.utils.onelink_base_url import get_onelink_openai_compat_base_url
 
 
@@ -42,6 +51,19 @@ class TTSService:
             "pcmu_wav": "audio/wav",
         }.get(normalized_format, "audio/mpeg")
 
+    def _standard_audio_content_type(self, audio_format: str | None) -> str:
+        normalized_format = (audio_format or VOLCENGINE_VOICE_DEFAULT_ENCODING).strip().lower()
+        return {
+            "mp3": "audio/mpeg",
+            "mpeg": "audio/mpeg",
+            "wav": "audio/wav",
+            "pcm": "audio/L16",
+            "ogg": "audio/ogg",
+            "ogg_opus": "audio/ogg",
+            "opus": "audio/ogg",
+            "flac": "audio/flac",
+        }.get(normalized_format, "audio/mpeg")
+
     def _build_aiping_audio_data_uri(self, encoded_audio: str, audio_format: str | None) -> str:
         normalized_audio = (encoded_audio or "").strip()
         if not normalized_audio:
@@ -67,6 +89,21 @@ class TTSService:
             base64.b64decode(compact_audio, validate=True)
         except binascii.Error as exc:
             raise ValueError("AI Ping 配音接口返回的音频既不是合法 hex，也不是合法 base64") from exc
+        return f"data:{content_type};base64,{compact_audio}"
+
+    def _build_standard_audio_data_uri(self, encoded_audio: str, audio_format: str | None) -> str:
+        normalized_audio = (encoded_audio or "").strip()
+        if not normalized_audio:
+            raise ValueError("语音接口未返回音频数据")
+        if normalized_audio.startswith(("data:", "http://", "https://", "/uploads/")):
+            return normalized_audio
+
+        compact_audio = re.sub(r"\s+", "", normalized_audio)
+        try:
+            base64.b64decode(compact_audio, validate=True)
+        except binascii.Error as exc:
+            raise ValueError("语音接口返回的音频不是合法 base64") from exc
+        content_type = self._standard_audio_content_type(audio_format)
         return f"data:{content_type};base64,{compact_audio}"
 
     def _parse_aiping_response(self, data: dict, text: str) -> dict:
@@ -100,6 +137,37 @@ class TTSService:
             },
         }
 
+    def _parse_volcengine_response(self, data: dict, text: str, encoding: str) -> dict:
+        code = data.get("code")
+        if code not in (0, "0", 3000, "3000", None):
+            raise ValueError(data.get("message") or data.get("msg") or "Volcengine 配音接口返回失败")
+
+        audio_base64 = data.get("data") or ""
+        if not str(audio_base64).strip():
+            raise ValueError("Volcengine 配音接口未返回音频数据")
+
+        addition = data.get("addition") or {}
+        duration_ms = (
+            addition.get("duration")
+            or addition.get("audio_length")
+            or addition.get("duration_ms")
+        )
+        duration = len(text) * 0.3
+        if isinstance(duration_ms, (int, float)) and duration_ms > 0:
+            duration = float(duration_ms) / 1000.0
+
+        return {
+            "url": self._build_standard_audio_data_uri(audio_base64, encoding),
+            "duration": duration,
+            "metadata": {
+                "request_id": addition.get("reqid") or data.get("request_id"),
+                "trace_id": data.get("trace_id"),
+                "code": code,
+                "message": data.get("message") or data.get("msg"),
+                "addition": addition,
+            },
+        }
+
     async def generate(
         self,
         text: str,
@@ -112,6 +180,7 @@ class TTSService:
         provider_options: dict | None = None,
     ) -> dict:
         normalized_provider_type = self._normalize_provider_type(provider_type)
+        normalized_options = provider_options or {}
         request_url = f"{get_onelink_openai_compat_base_url(base_url).rstrip('/')}/v1/audio/speech"
         payload = {
             "model": model or "",
@@ -120,7 +189,6 @@ class TTSService:
             "speed": speed,
         }
         if normalized_provider_type == "aiping":
-            normalized_options = provider_options or {}
             if normalized_options.get("stream") is True:
                 raise ValueError("当前中转同步配音接口暂不支持 AI Ping 流式输出")
 
@@ -169,11 +237,48 @@ class TTSService:
                 payload["output_format"] = output_format
             if aigc_watermark is not None:
                 payload["aigc_watermark"] = aigc_watermark
+        elif normalized_provider_type == "volcengine":
+            if normalized_options.get("stream") is True:
+                raise ValueError("当前同步配音接口暂不支持 Volcengine 流式输出")
+
+            credentials, sanitized_base_url = parse_volcengine_voice_runtime(
+                api_key,
+                base_url,
+                default_voice_type=voice,
+            )
+            validate_volcengine_voice_credentials(credentials)
+
+            voice_setting = dict(normalized_options.get("voice_setting") or {})
+            audio_setting = normalized_options.get("audio_setting") or {}
+            output_format = normalized_options.get("output_format") or audio_setting.get("format")
+            encoding = str(output_format or VOLCENGINE_VOICE_DEFAULT_ENCODING).strip().lower()
+            volume_ratio = float(voice_setting.get("vol") or 1.0)
+            pitch_value = float(voice_setting.get("pitch") or 0)
+            pitch_ratio = 1.0 + (pitch_value / 12.0)
+
+            request_url = resolve_volcengine_voice_request_url(sanitized_base_url)
+            payload = build_volcengine_voice_payload(
+                text=text,
+                appid=credentials.appid or "",
+                token=credentials.token,
+                cluster=credentials.cluster,
+                voice_type=voice_setting.get("voice_id") or credentials.voice_type or voice,
+                speed_ratio=float(voice_setting.get("speed") or speed or 1.0),
+                volume_ratio=volume_ratio,
+                pitch_ratio=pitch_ratio,
+                encoding=encoding,
+                uid=str(uuid.uuid4()),
+                reqid=str(uuid.uuid4()),
+            )
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 request_url,
-                headers=self._headers(api_key),
+                headers=(
+                    build_volcengine_voice_headers(credentials)
+                    if normalized_provider_type == "volcengine"
+                    else self._headers(api_key)
+                ),
                 json=payload,
             )
             resp.raise_for_status()
@@ -183,6 +288,12 @@ class TTSService:
                 data = resp.json()
                 if normalized_provider_type == "aiping":
                     return self._parse_aiping_response(data, text)
+                if normalized_provider_type == "volcengine":
+                    return self._parse_volcengine_response(
+                        data,
+                        text,
+                        encoding,
+                    )
                 return {
                     "url": data.get("url") or data.get("audio_url", ""),
                     "duration": data.get("duration", len(text) * 0.3),

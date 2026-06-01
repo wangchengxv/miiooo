@@ -15,7 +15,12 @@ const TAB_TO_CATEGORY = {
 }
 const ONELINK_PROVIDER_NAME = 'OneLinkAI'
 const AIPING_PROVIDER_NAME = 'AI Ping'
+const VIDU_PROVIDER_NAME = 'Vidu'
+const VOLCENGINE_PROVIDER_NAME = 'Volcengine'
 const AIPING_DEFAULT_BASE_URL = 'https://aiping.cn/api'
+const VIDU_DEFAULT_BASE_URL = 'https://api.vidu.cn'
+const VOLCENGINE_ARK_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3'
+const VOLCENGINE_VOICE_DEFAULT_BASE_URL = 'https://openspeech.bytedance.com'
 
 function createEmptyModelsByTab() {
   return Object.fromEntries(MODEL_TABS.map((tab) => [tab, []]))
@@ -39,6 +44,18 @@ function isAipingProvider(provider) {
   const providerType = String(provider?.provider_type || '').toLowerCase()
   const name = String(provider?.name || '').toLowerCase()
   return providerType === 'aiping' || name === AIPING_PROVIDER_NAME.toLowerCase()
+}
+
+function isViduProvider(provider) {
+  const providerType = String(provider?.provider_type || '').toLowerCase()
+  const name = String(provider?.name || '').toLowerCase()
+  return providerType === 'vidu' || name === VIDU_PROVIDER_NAME.toLowerCase()
+}
+
+function isVolcengineProvider(provider) {
+  const providerType = String(provider?.provider_type || '').toLowerCase()
+  const name = String(provider?.name || '').toLowerCase()
+  return providerType === 'volcengine' || name === VOLCENGINE_PROVIDER_NAME.toLowerCase()
 }
 
 function formatDateLabel(value) {
@@ -91,6 +108,9 @@ function normalizeProvider(provider, modelsByProviderId) {
     baseUrl: provider.base_url || '',
     apiKey: provider.api_key_masked || '',
     apiKeyMasked: provider.api_key_masked || '',
+    secondaryBaseUrl: provider.secondary_base_url || '',
+    secondaryApiKeyMasked: provider.secondary_api_key_masked || '',
+    credentialMode: provider.credential_mode || '',
     modelsByTab,
     modelCount: countModels(modelsByTab),
     createdAt: provider.created_at || '',
@@ -129,8 +149,10 @@ async function fetchProvidersAndModels() {
 function mapConfigResponse({ providers, modelsByProviderId }) {
   const onelinkProvider = providers.find(isOnelinkProvider) || null
   const aipingProvider = providers.find(isAipingProvider) || null
+  const viduProvider = providers.find(isViduProvider) || null
+  const volcengineProvider = providers.find(isVolcengineProvider) || null
   const customProviders = providers
-    .filter((provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider))
+    .filter((provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider) && !isViduProvider(provider) && !isVolcengineProvider(provider))
     .map((provider) => normalizeProvider(provider, modelsByProviderId))
 
   const onelinkModelsByTab = onelinkProvider
@@ -139,9 +161,15 @@ function mapConfigResponse({ providers, modelsByProviderId }) {
   const aipingModelsByTab = aipingProvider
     ? groupModelsByTab(modelsByProviderId.get(aipingProvider.id) || [])
     : createEmptyModelsByTab()
+  const viduModelsByTab = viduProvider
+    ? groupModelsByTab(modelsByProviderId.get(viduProvider.id) || [])
+    : createEmptyModelsByTab()
+  const volcengineModelsByTab = volcengineProvider
+    ? groupModelsByTab(modelsByProviderId.get(volcengineProvider.id) || [])
+    : createEmptyModelsByTab()
 
   return {
-    mainConfigured: Boolean(onelinkProvider || aipingProvider || customProviders.length),
+    mainConfigured: Boolean(onelinkProvider || aipingProvider || viduProvider || volcengineProvider || customProviders.length),
     onelinkProviderId: onelinkProvider?.id || null,
     onelinkEnabled: Boolean(onelinkProvider?.is_enabled),
     onelinkImageWatermarkEnabled: Boolean(onelinkProvider?.default_image_watermark),
@@ -165,6 +193,32 @@ function mapConfigResponse({ providers, modelsByProviderId }) {
     aipingCreatedDate: formatDateLabel(aipingProvider?.created_at),
     aipingIsConnected: Boolean(aipingProvider?.is_connected),
     aipingLastTestedAt: aipingProvider?.last_tested_at || null,
+    viduProviderId: viduProvider?.id || null,
+    viduEnabled: Boolean(viduProvider?.is_enabled),
+    viduApiKey: viduProvider?.api_key_masked || '',
+    viduApiKeyMasked: viduProvider?.api_key_masked || '',
+    viduBaseUrl: viduProvider?.base_url || VIDU_DEFAULT_BASE_URL,
+    viduModelsByTab,
+    viduModelCount: countModels(viduModelsByTab),
+    viduCreatedAt: viduProvider?.created_at || '',
+    viduCreatedDate: formatDateLabel(viduProvider?.created_at),
+    viduIsConnected: Boolean(viduProvider?.is_connected),
+    viduLastTestedAt: viduProvider?.last_tested_at || null,
+    volcengineProviderId: volcengineProvider?.id || null,
+    volcengineEnabled: Boolean(volcengineProvider?.is_enabled),
+    volcengineArkApiKey: volcengineProvider?.api_key_masked || '',
+    volcengineArkApiKeyMasked: volcengineProvider?.api_key_masked || '',
+    volcengineArkBaseUrl: volcengineProvider?.base_url || VOLCENGINE_ARK_DEFAULT_BASE_URL,
+    volcengineVoiceApiKey: volcengineProvider?.secondary_api_key_masked || '',
+    volcengineVoiceApiKeyMasked: volcengineProvider?.secondary_api_key_masked || '',
+    volcengineVoiceBaseUrl: volcengineProvider?.secondary_base_url || VOLCENGINE_VOICE_DEFAULT_BASE_URL,
+    volcengineCredentialMode: volcengineProvider?.credential_mode || 'dual_api_key',
+    volcengineModelsByTab,
+    volcengineModelCount: countModels(volcengineModelsByTab),
+    volcengineCreatedAt: volcengineProvider?.created_at || '',
+    volcengineCreatedDate: formatDateLabel(volcengineProvider?.created_at),
+    volcengineIsConnected: Boolean(volcengineProvider?.is_connected),
+    volcengineLastTestedAt: volcengineProvider?.last_tested_at || null,
     customProviders,
   }
 }
@@ -347,6 +401,133 @@ async function ensureAipingProvider(state, remoteAipingProvider) {
   })
 }
 
+async function ensureViduProvider(state, remoteViduProvider) {
+  const hasLocalModels = countModels(state?.viduModelsByTab) > 0
+  const candidateApiKey = String(state?.viduApiKey || '').trim()
+  const shouldKeepVidu = Boolean(
+    remoteViduProvider ||
+    candidateApiKey ||
+    hasLocalModels ||
+    state?.viduEnabled,
+  )
+
+  if (!shouldKeepVidu) return null
+
+  const shouldRunViduSetup =
+    !remoteViduProvider ||
+    (candidateApiKey &&
+      !isMaskedApiKey(candidateApiKey) &&
+      candidateApiKey !== remoteViduProvider.api_key_masked)
+
+  if (shouldRunViduSetup) {
+    if (!candidateApiKey) {
+      throw new Error('请先输入 Vidu API Key')
+    }
+
+    const response = await apiRequest('/api/providers/vidu-setup', {
+      method: 'POST',
+      body: {
+        api_key: candidateApiKey,
+      },
+    })
+
+    return response?.provider || null
+  }
+
+  const updatePayload = {}
+  if (Boolean(state?.viduEnabled) !== Boolean(remoteViduProvider.is_enabled)) {
+    updatePayload.is_enabled = Boolean(state?.viduEnabled)
+  }
+
+  if (!Object.keys(updatePayload).length) {
+    return remoteViduProvider
+  }
+
+  return apiRequest(`/api/providers/${remoteViduProvider.id}`, {
+    method: 'PATCH',
+    body: updatePayload,
+  })
+}
+
+async function ensureVolcengineProvider(state, remoteVolcengineProvider) {
+  const hasLocalModels = countModels(state?.volcengineModelsByTab) > 0
+  const candidateArkApiKey = String(state?.volcengineArkApiKey || '').trim()
+  const candidateVoiceApiKey = String(state?.volcengineVoiceApiKey || '').trim()
+  const candidateArkBaseUrl = String(state?.volcengineArkBaseUrl || '').trim() || VOLCENGINE_ARK_DEFAULT_BASE_URL
+  const candidateVoiceBaseUrl = String(state?.volcengineVoiceBaseUrl || '').trim() || VOLCENGINE_VOICE_DEFAULT_BASE_URL
+  const shouldKeepVolcengine = Boolean(
+    remoteVolcengineProvider ||
+    candidateArkApiKey ||
+    candidateVoiceApiKey ||
+    hasLocalModels ||
+    state?.volcengineEnabled,
+  )
+
+  if (!shouldKeepVolcengine) return null
+
+  const shouldRunVolcengineSetup =
+    !remoteVolcengineProvider ||
+    (candidateArkApiKey &&
+      !isMaskedApiKey(candidateArkApiKey) &&
+      candidateArkApiKey !== remoteVolcengineProvider.api_key_masked) ||
+    (candidateVoiceApiKey &&
+      !isMaskedApiKey(candidateVoiceApiKey) &&
+      candidateVoiceApiKey !== remoteVolcengineProvider.secondary_api_key_masked)
+
+  if (shouldRunVolcengineSetup) {
+    if (!candidateArkApiKey) {
+      throw new Error('请先输入 Volcengine Ark API Key')
+    }
+    if (!candidateVoiceApiKey) {
+      throw new Error('请先输入 Volcengine Voice API Key')
+    }
+
+    const response = await apiRequest('/api/providers/volcengine-setup', {
+      method: 'POST',
+      body: {
+        ark_api_key: candidateArkApiKey,
+        voice_api_key: candidateVoiceApiKey,
+        ark_base_url: candidateArkBaseUrl,
+        voice_base_url: candidateVoiceBaseUrl,
+      },
+    })
+
+    return response?.provider || null
+  }
+
+  const updatePayload = {
+    credential_mode: 'dual_api_key',
+  }
+  if (candidateArkBaseUrl !== (remoteVolcengineProvider.base_url || '')) {
+    updatePayload.base_url = candidateArkBaseUrl
+  }
+  if (candidateVoiceBaseUrl !== (remoteVolcengineProvider.secondary_base_url || '')) {
+    updatePayload.secondary_base_url = candidateVoiceBaseUrl
+  }
+  if (Boolean(state?.volcengineEnabled) !== Boolean(remoteVolcengineProvider.is_enabled)) {
+    updatePayload.is_enabled = Boolean(state?.volcengineEnabled)
+  }
+  if (
+    candidateArkApiKey &&
+    !isMaskedApiKey(candidateArkApiKey) &&
+    candidateArkApiKey !== remoteVolcengineProvider.api_key_masked
+  ) {
+    updatePayload.api_key = candidateArkApiKey
+  }
+  if (
+    candidateVoiceApiKey &&
+    !isMaskedApiKey(candidateVoiceApiKey) &&
+    candidateVoiceApiKey !== remoteVolcengineProvider.secondary_api_key_masked
+  ) {
+    updatePayload.secondary_api_key = candidateVoiceApiKey
+  }
+
+  return apiRequest(`/api/providers/${remoteVolcengineProvider.id}`, {
+    method: 'PATCH',
+    body: updatePayload,
+  })
+}
+
 function buildCreateProviderPayload(draft) {
   return {
     name: draft.name?.trim(),
@@ -434,9 +615,13 @@ export async function apiSaveApiConfig(state) {
   const initialRemote = await fetchProvidersAndModels()
   const remoteOnelinkProvider = initialRemote.providers.find(isOnelinkProvider) || null
   const remoteAipingProvider = initialRemote.providers.find(isAipingProvider) || null
+  const remoteViduProvider = initialRemote.providers.find(isViduProvider) || null
+  const remoteVolcengineProvider = initialRemote.providers.find(isVolcengineProvider) || null
 
   const ensuredOnelinkProvider = await ensureOnelinkProvider(state, remoteOnelinkProvider)
   const ensuredAipingProvider = await ensureAipingProvider(state, remoteAipingProvider)
+  const ensuredViduProvider = await ensureViduProvider(state, remoteViduProvider)
+  const ensuredVolcengineProvider = await ensureVolcengineProvider(state, remoteVolcengineProvider)
 
   if (ensuredOnelinkProvider) {
     const onelinkUpdatePayload = {}
@@ -465,7 +650,7 @@ export async function apiSaveApiConfig(state) {
   }
 
   const remoteCustomProviders = initialRemote.providers.filter(
-    (provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider),
+    (provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider) && !isViduProvider(provider) && !isVolcengineProvider(provider),
   )
   const localCustomProviders = Array.isArray(state?.customProviders) ? state.customProviders : []
 
@@ -522,6 +707,8 @@ export async function apiSaveApiConfig(state) {
   const afterProviderSync = await fetchProvidersAndModels()
   const syncedOnelinkProvider = afterProviderSync.providers.find(isOnelinkProvider) || null
   const syncedAipingProvider = afterProviderSync.providers.find(isAipingProvider) || null
+  const syncedViduProvider = afterProviderSync.providers.find(isViduProvider) || null
+  const syncedVolcengineProvider = afterProviderSync.providers.find(isVolcengineProvider) || null
 
   if (syncedOnelinkProvider) {
     await syncProviderModels(
@@ -536,6 +723,28 @@ export async function apiSaveApiConfig(state) {
       syncedAipingProvider.id,
       state?.aipingModelsByTab || createEmptyModelsByTab(),
       afterProviderSync.modelsByProviderId.get(syncedAipingProvider.id) || [],
+      {
+        skipRemoteDeletionWhenLocalEmpty: true,
+      },
+    )
+  }
+
+  if (syncedViduProvider) {
+    await syncProviderModels(
+      syncedViduProvider.id,
+      state?.viduModelsByTab || createEmptyModelsByTab(),
+      afterProviderSync.modelsByProviderId.get(syncedViduProvider.id) || [],
+      {
+        skipRemoteDeletionWhenLocalEmpty: true,
+      },
+    )
+  }
+
+  if (syncedVolcengineProvider) {
+    await syncProviderModels(
+      syncedVolcengineProvider.id,
+      state?.volcengineModelsByTab || createEmptyModelsByTab(),
+      afterProviderSync.modelsByProviderId.get(syncedVolcengineProvider.id) || [],
       {
         skipRemoteDeletionWhenLocalEmpty: true,
       },

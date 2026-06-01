@@ -33,7 +33,7 @@ from app.services.media_storage import (
     persist_uploaded_file,
     resolve_upload_path,
 )
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import get_user_model_provider_runtime
 from app.services.visual_styles import append_visual_styles
 from app.utils.url_security import validate_outbound_url
 
@@ -523,18 +523,23 @@ async def _run_workbench_image_task(
         task.status = "running"
         await db.commit()
 
-        key_data = await get_user_api_key(user_id, db)
-        if not key_data:
+        provider_runtime = await get_user_model_provider_runtime(
+            user_id,
+            db,
+            category="image",
+            requested_model=model,
+        )
+        if not provider_runtime:
             task.status = "failed"
             task.fail_count = count
-            task.results = [{"success": False, "error": "未配置 API Key"}]
+            task.results = [{"success": False, "error": "未配置图片模型对应服务商"}]
             await db.commit()
             await _create_notification(
                 db,
                 user_id,
                 "task_failed",
                 "工作台图片生成失败",
-                "未配置 API Key，请先在设置中配置",
+                "未配置图片模型对应服务商，请先在设置中配置",
                 "/config",
             )
             return
@@ -542,7 +547,7 @@ async def _run_workbench_image_task(
         project_result = await db.execute(select(Project).where(Project.id == project_id))
         project = project_result.scalar_one_or_none()
 
-        api_key, base_url = key_data
+        api_key, base_url, _, model, _, _ = provider_runtime
         final_prompt = prompt
         if inherit_project_style and project and project.visual_style:
             final_prompt = await append_visual_styles(prompt, [project.visual_style], user_id, db)

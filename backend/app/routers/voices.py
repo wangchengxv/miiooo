@@ -15,6 +15,7 @@ from app.models.voice import Voice
 from app.models.voice_favorite import VoiceFavorite
 from app.services.media_storage import delete_managed_upload, persist_uploaded_file
 from app.services.minimax_voice_catalog import get_minimax_system_voice_catalog
+from app.services.volcengine_voice_catalog import get_volcengine_system_voice_catalog
 from app.utils.security import decode_token
 
 router = APIRouter()
@@ -169,11 +170,16 @@ async def list_voices(
 @router.get("/official", response_model=list[VoiceResponse])
 async def list_official_voices(
     language: str | None = None,
+    provider: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     del db, current_user
-    voices = await get_minimax_system_voice_catalog()
+    normalized_provider = (provider or "").strip().lower()
+    if normalized_provider == "volcengine":
+        voices = await get_volcengine_system_voice_catalog()
+    else:
+        voices = await get_minimax_system_voice_catalog()
     if language:
         normalized_language = language.strip().lower()
         target_languages = OFFICIAL_LANGUAGE_ALIASES.get(normalized_language, {normalized_language})

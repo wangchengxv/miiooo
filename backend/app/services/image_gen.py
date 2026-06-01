@@ -4,6 +4,7 @@ import binascii
 import mimetypes
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.parse import unquote_to_bytes
 
 import httpx
@@ -41,7 +42,8 @@ class ImageGenService:
         return f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent"
 
     def _vidu_generation_url(self, base_url: str) -> str:
-        return f"{base_url.rstrip('/')}/vidu/ent/v2/reference2image"
+        prefix = "" if self._is_official_vidu_base_url(base_url) else "/vidu"
+        return f"{base_url.rstrip('/')}{prefix}/ent/v2/reference2image"
 
     def _is_doubao_image_model(self, model: str) -> bool:
         return self._normalize_model(model).startswith("doubao-")
@@ -240,6 +242,17 @@ class ImageGenService:
     def _headers(self, api_key: str) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _is_official_vidu_base_url(self, base_url: str) -> bool:
+        hostname = (urlsplit(base_url).hostname or "").strip().lower()
+        return hostname in {"api.vidu.cn", "www.api.vidu.cn"}
+
+    def _vidu_headers(self, api_key: str, base_url: str) -> dict[str, str]:
+        auth_scheme = "Token" if self._is_official_vidu_base_url(base_url) else "Bearer"
+        return {
+            "Authorization": f"{auth_scheme} {api_key}",
             "Content-Type": "application/json",
         }
 
@@ -527,8 +540,8 @@ class ImageGenService:
         start_time = time.time()
         while time.time() - start_time < max_wait:
             resp = await client.get(
-                f"{base_url.rstrip('/')}/vidu/ent/v2/tasks/{task_id}/creations",
-                headers=self._headers(api_key),
+                self._vidu_generation_url(base_url).replace("/reference2image", f"/tasks/{task_id}/creations"),
+                headers=self._vidu_headers(api_key, base_url),
             )
             resp.raise_for_status()
             data = resp.json()
@@ -697,7 +710,7 @@ class ImageGenService:
 
                         resp = await client.post(
                             self._vidu_generation_url(base_url),
-                            headers=self._headers(api_key),
+                            headers=self._vidu_headers(api_key, base_url),
                             json=payload,
                         )
                         resp.raise_for_status()

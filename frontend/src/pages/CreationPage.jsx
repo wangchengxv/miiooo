@@ -75,6 +75,21 @@ import {
   isMiniMaxSpeech28HdModel,
 } from '../api/aipingVoiceCapabilities';
 
+function getOfficialVoiceProvider(modelId) {
+  const normalizedModelId = String(modelId || '').trim().toLowerCase();
+  if (isMiniMaxSpeech28HdModel(normalizedModelId)) {
+    return 'aiping';
+  }
+  if (normalizedModelId.startsWith('doubao-seed-tts')) {
+    return 'volcengine';
+  }
+  return '';
+}
+
+function isUuidLike(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
+}
+
 export default function CreationPage({ projects = [] }) {
   const [activeTab, setActiveTab] = useState('image');
   const [loading, setLoading] = useState(true);
@@ -198,6 +213,47 @@ export default function CreationPage({ projects = [] }) {
       || findMiniMaxSpeech28HdCapabilityVoiceById(audioVoiceId)
       || null;
   }, [audioVoiceId, audioVoices, customAudioVoices]);
+
+  function resolveMediaItemKey(item, tab = activeTab) {
+    if (!item) return '';
+    if (tab === 'audio') {
+      return String(item.id || item.assetId || item.url || '');
+    }
+    return String(item.assetId || item.asset_id || item.id || item.url || '');
+  }
+
+  function resolveMediaRemoteId(item, tab = activeTab) {
+    if (!item) return '';
+    if (tab === 'audio') {
+      return isUuidLike(item.id) ? String(item.id) : '';
+    }
+    const candidate = item.assetId || item.asset_id || item.id || '';
+    return isUuidLike(candidate) ? String(candidate) : '';
+  }
+
+  function removeMediaItemLocally(item, tab = activeTab) {
+    const targetKey = resolveMediaItemKey(item, tab);
+    if (!targetKey) return;
+
+    const matcher = (current) => resolveMediaItemKey(current, tab) !== targetKey;
+    if (tab === 'image') {
+      setImages((prev) => prev.filter(matcher));
+    } else if (tab === 'video') {
+      setVideos((prev) => prev.filter(matcher));
+    } else {
+      setAudios((prev) => prev.filter(matcher));
+    }
+
+    setSelectedIds((prev) => {
+      if (!prev.size) return prev;
+      const next = new Set(prev);
+      next.delete(item.id);
+      next.delete(targetKey);
+      return next;
+    });
+    setPreviewItem((current) => (resolveMediaItemKey(current, tab) === targetKey ? null : current));
+  }
+
   const currentAudioModel = useMemo(
     () => audioModels.find((model) => model.value === audioModel) || audioModels[0] || null,
     [audioModels, audioModel],
@@ -553,15 +609,17 @@ export default function CreationPage({ projects = [] }) {
   const fetchAudioVoices = useCallback(async (filters = {}) => {
     try {
       setAudioVoicesLoading(true);
-      const officialMiniMaxMode = isMiniMaxSpeech28HdModel(audioModel)
+      const officialVoiceProvider = getOfficialVoiceProvider(audioModel);
+      const officialVoiceMode = Boolean(officialVoiceProvider)
         && filters.tab !== 'favorite'
         && filters.tab !== 'custom';
       const nextVoices = await apiGetCreationVoices({
         ...filters,
-        language: officialMiniMaxMode
+        language: officialVoiceMode
           ? (filters.language || 'zh')
           : filters.language,
-        source: officialMiniMaxMode ? 'official' : undefined,
+        source: officialVoiceMode ? 'official' : undefined,
+        provider: officialVoiceMode ? officialVoiceProvider : undefined,
       });
       if (filters.tab === 'favorite') {
         const favoriteIds = new Set(nextVoices.map((voice) => voice.id).filter(Boolean));
@@ -594,7 +652,7 @@ export default function CreationPage({ projects = [] }) {
   }, [audioModel, setNotice, splitVoiceCollections]);
 
   useEffect(() => {
-    if (!isMiniMaxSpeech28HdModel(audioModel)) {
+    if (!getOfficialVoiceProvider(audioModel)) {
       return undefined;
     }
 
@@ -1484,20 +1542,39 @@ export default function CreationPage({ projects = [] }) {
   }
 
   async function handleDeleteItem(item) {
+    const remoteId = resolveMediaRemoteId(item, activeTab);
+
     try {
       if (activeTab === 'image') {
-        await apiDeleteCreationImage(item.id);
-        setImages((prev) => prev.filter((current) => current.id !== item.id));
+        if (remoteId) {
+          await apiDeleteCreationImage(remoteId);
+        }
       } else if (activeTab === 'video') {
-        await apiDeleteCreationVideo(item.id);
-        setVideos((prev) => prev.filter((current) => current.id !== item.id));
+        if (remoteId) {
+          await apiDeleteCreationVideo(remoteId);
+        }
       } else {
-        await apiDeleteCreationAudio(item.id);
-        setAudios((prev) => prev.filter((current) => current.id !== item.id));
+        if (remoteId) {
+          await apiDeleteCreationAudio(remoteId);
+        }
       }
-      await refreshCreativeAssetsOnly();
-      setNotice({ tone: 'success', message: '删除成功' });
+
+      removeMediaItemLocally(item, activeTab);
+      if (remoteId) {
+        await refreshCreativeAssetsOnly();
+      }
+      setNotice({ tone: 'success', message: remoteId ? '删除成功' : '异常卡片已从当前列表移除' });
     } catch (error) {
+      if (error?.status === 404) {
+        removeMediaItemLocally(item, activeTab);
+        try {
+          await refreshCreativeAssetsOnly();
+        } catch {
+          // Keep the card removed locally if the refresh fails too.
+        }
+        setNotice({ tone: 'success', message: '对应资源已不存在，已从当前列表移除' });
+        return;
+      }
       setNotice({ tone: 'error', message: error?.message || '删除失败' });
     }
   }
@@ -1559,35 +1636,51 @@ export default function CreationPage({ projects = [] }) {
   }
 
   async function handleBatchAction(action) {
-    const ids = Array.from(selectedIds);
-    if (!ids.length) {
+    const selectedItems = currentList.filter((item) => selectedIds.has(item.id));
+    if (!selectedItems.length) {
       setNotice({ tone: 'error', message: '请先选择至少一项素材' });
       return;
     }
 
+    const ids = selectedItems
+      .map((item) => resolveMediaRemoteId(item, activeTab))
+      .filter(Boolean);
+
     try {
       if (activeTab === 'image') {
         if (action === 'delete') {
-          await apiBatchDeleteCreationImages(ids);
-          setImages((prev) => prev.filter((item) => !selectedIds.has(item.id)));
+          if (ids.length) {
+            await apiBatchDeleteCreationImages(ids);
+          }
+          selectedItems.forEach((item) => removeMediaItemLocally(item, 'image'));
         } else {
           await apiBatchDownloadCreationImages(ids);
         }
       } else if (activeTab === 'video') {
         if (action === 'delete') {
-          await apiBatchDeleteCreationVideos(ids);
-          setVideos((prev) => prev.filter((item) => !selectedIds.has(item.id)));
+          if (ids.length) {
+            await apiBatchDeleteCreationVideos(ids);
+          }
+          selectedItems.forEach((item) => removeMediaItemLocally(item, 'video'));
         } else {
           await apiBatchDownloadCreationVideos(ids);
         }
       } else if (action === 'delete') {
-        await apiBatchDeleteCreationAudios(ids);
-        setAudios((prev) => prev.filter((item) => !selectedIds.has(item.id)));
+        if (ids.length) {
+          await apiBatchDeleteCreationAudios(ids);
+        }
+        selectedItems.forEach((item) => removeMediaItemLocally(item, 'audio'));
       } else {
         await apiBatchDownloadCreationAudios(ids);
       }
 
-      await refreshCreativeAssetsOnly();
+      if (action === 'delete') {
+        if (ids.length) {
+          await refreshCreativeAssetsOnly();
+        }
+      } else {
+        await refreshCreativeAssetsOnly();
+      }
       resetBatchState();
       setNotice({ tone: 'success', message: action === 'delete' ? '批量删除成功' : '批量下载已开始' });
     } catch (error) {

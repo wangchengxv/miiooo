@@ -409,6 +409,7 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `default_image_watermark` / `default_video_watermark` 为服务商级默认 AI 水印开关
 - 当前默认值均为 `false`
 - 图片/视频生成接口在未显式传 `watermark` 时，会自动继承对应 provider 默认值
+- 图片/视频生成链路会按“当前所选模型 -> provider”反查对应服务商凭证，不再默认固定绑到 `OneLinkAI`
 
 ### 8.2 新建服务商
 
@@ -490,6 +491,32 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - 当前会自动同步并启用预置配音模型 `MiniMax-Speech-2.8-hd`
 - 连通性测试会按 AI Ping 真实 TTS 协议调用 `/api/v1/audio/speech`，而不是走 OpenAI `/v1/models`
 
+### 8.8 Vidu 官方一键配置图片/视频模型
+
+- `POST /api/providers/vidu-setup`
+
+请求体：
+
+```json
+{
+  "api_key": "sk-xxx"
+}
+```
+
+返回重点：
+
+- `provider`
+- `models`
+- `test_success`
+- `test_message`
+
+说明：
+
+- 保存后会自动创建或更新官方 `Vidu` provider，并启用该 provider
+- 当前会自动同步官方预置模型到 `image` / `video` 分类，供创作页、主体页、分镜页、工作台等多个入口复用
+- 一个 `Vidu API Key` 可复用多个官方 Vidu 模型，不需要为每个模型单独建 provider
+- 连通性测试会按 Vidu 官方协议发送 `Authorization: Token {api_key}`，并走官方 `/ent/v2/...` 路径，而不是 OpenAI `/v1/models`
+
 ## 9. 模型配置模块 `models`
 
 路由前缀：`/api/models`
@@ -504,8 +531,9 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 
 补充说明：
 
-- 若当前用户已配置 `OneLinkAI` 或 `AI Ping` provider，后端会在读取模型列表前自动补齐对应预置模型
+- 若当前用户已配置 `OneLinkAI`、`AI Ping` 或官方 `Vidu` provider，后端会在读取模型列表前自动补齐对应预置模型
 - `AI Ping` 当前会自动补齐 `MiniMax-Speech-2.8-hd` 到 `voice` 分类
+- 官方 `Vidu` 当前会自动补齐图片模型 `image-vidu-q2`，以及视频模型 `viduq3-pro / viduq3-turbo / viduq3-pro-fast / viduq3-mix / viduq2-pro / viduq2-turbo`
 - `OneLinkAI` 不再同步 `TTS-1`；旧库里若仍有 `tts-1` 记录，会在读取模型列表时自动禁用，避免继续暴露到前端
 - 兼容旧请求：若历史前端仍传 `model=tts-1`，后端会优先回退到当前已启用的 `voice` 默认模型，而不是直接把旧模型继续暴露出来
 

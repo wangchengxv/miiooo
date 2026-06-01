@@ -37,7 +37,7 @@ from app.services.model_capabilities import (
     validate_image_request,
 )
 from app.services.media_storage import persist_remote_file, persist_uploaded_file, resolve_upload_path
-from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
+from app.services.user_api_key import get_user_api_key, get_user_model_provider_runtime
 from app.services.visual_styles import append_visual_styles
 from app.utils.url_security import validate_outbound_url
 
@@ -826,11 +826,6 @@ async def generate_subject_image(
     if not prompt:
         raise HTTPException(status_code=400, detail="请提供生成提示词或先填写主体描述")
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-
-    api_key, base_url = key_data
     requested_model = req.model or await _get_default_image_model(user.id, db)
     model = await resolve_user_model(
         db=db,
@@ -839,7 +834,15 @@ async def generate_subject_image(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    default_image_watermark, _ = await get_user_onelink_watermark_defaults(user.id, db)
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="image",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置图片模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, default_image_watermark, _ = provider_runtime
     watermark = resolve_optional_model_toggle(
         model_id=model,
         category="image",
@@ -1113,13 +1116,23 @@ async def batch_generate_images(
 ):
     project = await _get_project(project_id, user, db)
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-
-    api_key, base_url = key_data
-    model = req.model or await _get_default_image_model(user.id, db)
-    default_image_watermark, _ = await get_user_onelink_watermark_defaults(user.id, db)
+    requested_model = req.model or await _get_default_image_model(user.id, db)
+    model = await resolve_user_model(
+        db=db,
+        user_id=user.id,
+        category="image",
+        requested_model=requested_model,
+        fallback_model=requested_model,
+    )
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="image",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置图片模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, default_image_watermark, _ = provider_runtime
     watermark = resolve_optional_model_toggle(
         model_id=model,
         category="image",

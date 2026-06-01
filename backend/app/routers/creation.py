@@ -52,9 +52,8 @@ from app.services.media_storage import (
 )
 from app.services.tts import tts_service
 from app.services.user_api_key import (
-    get_user_api_key,
     get_user_model_provider_credentials,
-    get_user_onelink_watermark_defaults,
+    get_user_model_provider_runtime,
 )
 from app.services.video_gen import video_gen_service
 from app.services.visual_styles import append_visual_styles
@@ -104,15 +103,21 @@ CREATION_SHOT_IMPORT_CONFIG = {
 }
 
 
-async def _get_onelink_default_watermark(
+async def _get_model_default_watermark(
     user_id: UUID,
     category: Literal["image", "video"],
+    requested_model: str,
     db: AsyncSession,
 ) -> bool:
-    default_image_watermark, default_video_watermark = await get_user_onelink_watermark_defaults(
+    provider_runtime = await get_user_model_provider_runtime(
         user_id,
         db,
+        category=category,
+        requested_model=requested_model,
     )
+    if not provider_runtime:
+        return False
+    _, _, _, _, default_image_watermark, default_video_watermark = provider_runtime
     if category == "image":
         return default_image_watermark
     return default_video_watermark
@@ -1625,7 +1630,7 @@ async def _create_creation_image_task(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    default_image_watermark = await _get_onelink_default_watermark(user.id, "image", db)
+    default_image_watermark = await _get_model_default_watermark(user.id, "image", model, db)
     watermark = resolve_optional_model_toggle(
         model_id=model,
         category="image",
@@ -1749,23 +1754,28 @@ async def _run_creation_image_task(
         task.status = "running"
         await db.commit()
 
-        key_data = await get_user_api_key(user_id, db)
-        if not key_data:
+        provider_runtime = await get_user_model_provider_runtime(
+            user_id,
+            db,
+            category="image",
+            requested_model=model,
+        )
+        if not provider_runtime:
             task.status = "failed"
             task.fail_count = count
-            task.results = [{"success": False, "error": "未配置 API Key"}]
+            task.results = [{"success": False, "error": "未配置图片模型对应服务商"}]
             await db.commit()
             await _create_notification(
                 db,
                 user_id,
                 "task_failed",
                 "全局创作图片生成失败",
-                "未配置 API Key，请先在设置中配置",
+                "未配置图片模型对应服务商，请先在设置中配置",
                 "/config",
             )
             return
 
-        api_key, base_url = key_data
+        api_key, base_url, _, model, _, _ = provider_runtime
         project = None
         session = None
         shot = None
@@ -3087,10 +3097,6 @@ async def generate_creation_shot_video(
     if not prompt:
         raise HTTPException(status_code=400, detail="镜头无可用提示词")
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-
     requested_model = req.model or await _get_default_video_model(user.id, db)
     model = await resolve_user_model(
         db=db,
@@ -3099,7 +3105,15 @@ async def generate_creation_shot_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    default_video_watermark = await _get_onelink_default_watermark(user.id, "video", db)
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="video",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置视频模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, _, default_video_watermark = provider_runtime
     watermark = resolve_optional_model_toggle(
         model_id=model,
         category="video",
@@ -3153,7 +3167,6 @@ async def generate_creation_shot_video(
         else None
     )
 
-    api_key, base_url = key_data
     final_prompt = await _apply_visual_style(prompt, session, project, user.id, db)
     ratio = validated["ratio"] or session.aspect_ratio or "16:9"
 
@@ -3359,7 +3372,7 @@ async def generate_creation_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
-    default_video_watermark = await _get_onelink_default_watermark(user.id, "video", db)
+    default_video_watermark = await _get_model_default_watermark(user.id, "video", model, db)
     watermark = resolve_optional_model_toggle(
         model_id=model,
         category="video",
@@ -3722,18 +3735,23 @@ async def _run_creation_video_task(
         task.status = "running"
         await db.commit()
 
-        key_data = await get_user_api_key(user_id, db)
-        if not key_data:
+        provider_runtime = await get_user_model_provider_runtime(
+            user_id,
+            db,
+            category="video",
+            requested_model=model,
+        )
+        if not provider_runtime:
             task.status = "failed"
             task.fail_count = 1
-            task.results = [{"success": False, "error": "未配置 API Key"}]
+            task.results = [{"success": False, "error": "未配置视频模型对应服务商"}]
             await db.commit()
             await _create_notification(
-                db, user_id, "task_failed", "视频生成失败", "未配置 API Key，请先在设置中配置", "/config"
+                db, user_id, "task_failed", "视频生成失败", "未配置视频模型对应服务商，请先在设置中配置", "/config"
             )
             return
 
-        api_key, base_url = key_data
+        api_key, base_url, _, model, _, _ = provider_runtime
 
         try:
             video_result = await video_gen_service.generate(

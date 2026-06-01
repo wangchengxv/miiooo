@@ -15,6 +15,17 @@ import {
   IconVideo,
 } from './CreationShared';
 
+function getOfficialVoiceProvider(modelId) {
+  const normalizedModelId = String(modelId || '').trim().toLowerCase();
+  if (isMiniMaxSpeech28HdModel(normalizedModelId)) {
+    return 'aiping';
+  }
+  if (normalizedModelId.startsWith('doubao-seed-tts')) {
+    return 'volcengine';
+  }
+  return '';
+}
+
 function PromptShell({ children }) {
   return (
     <div
@@ -2508,16 +2519,18 @@ function AudioVoiceSelectorPopover({
     const customFavorites = customVoices.filter((voice) => voice.isFavorite);
     return [...customFavorites, ...voices.filter((voice) => voice.isFavorite)];
   }, [customVoices, voices]);
-  const officialMiniMaxMode = isMiniMaxSpeech28HdModel(audioModel);
+  const officialVoiceProvider = getOfficialVoiceProvider(audioModel);
+  const officialMiniMaxMode = officialVoiceProvider === 'aiping';
+  const officialVoiceMode = Boolean(officialVoiceProvider);
   const minimaxChineseCapabilityLines = useMemo(
     () => (officialMiniMaxMode ? getMiniMaxSpeech28HdChineseVoiceCapabilityLines() : []),
     [officialMiniMaxMode],
   );
 
   useEffect(() => {
-    if (!officialMiniMaxMode) return;
+    if (!officialVoiceMode) return;
     setLanguage((prev) => prev || 'zh');
-  }, [officialMiniMaxMode]);
+  }, [officialVoiceMode]);
 
   useEffect(() => {
     if (!open) {
@@ -2826,9 +2839,9 @@ function AudioVoiceSelectorPopover({
           />
           {tab === 'all' ? (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
-              {!officialMiniMaxMode ? <AudioVoiceFilterSelect label="性别" value={gender} options={AUDIO_GENDER_OPTIONS} onChange={setGender} /> : null}
-              {!officialMiniMaxMode ? <AudioVoiceFilterSelect label="年龄" value={ageGroup} options={AUDIO_AGE_OPTIONS} onChange={setAgeGroup} /> : null}
-              {!officialMiniMaxMode ? <AudioVoiceFilterSelect label="情感" value={emotionType} options={AUDIO_EMOTION_TYPE_OPTIONS} onChange={setEmotionType} /> : null}
+              {!officialVoiceMode ? <AudioVoiceFilterSelect label="性别" value={gender} options={AUDIO_GENDER_OPTIONS} onChange={setGender} /> : null}
+              {!officialVoiceMode ? <AudioVoiceFilterSelect label="年龄" value={ageGroup} options={AUDIO_AGE_OPTIONS} onChange={setAgeGroup} /> : null}
+              {!officialVoiceMode ? <AudioVoiceFilterSelect label="情感" value={emotionType} options={AUDIO_EMOTION_TYPE_OPTIONS} onChange={setEmotionType} /> : null}
               <AudioVoiceFilterSelect label="语种" value={language} options={AUDIO_LANGUAGE_OPTIONS} onChange={setLanguage} />
             </div>
           ) : null}

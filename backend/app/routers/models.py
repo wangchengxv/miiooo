@@ -12,6 +12,8 @@ from app.models.model_config import ModelConfig
 from app.services.aiping_presets import AIPING_PROVIDER_NAME, sync_aiping_preset_models
 from app.services.model_capabilities import get_model_capabilities
 from app.services.onelink_presets import ONECLICK_PROVIDER_NAME, sync_onelink_preset_models
+from app.services.vidu_presets import VIDU_PROVIDER_NAME, sync_vidu_preset_models
+from app.services.volcengine_presets import VOLCENGINE_PROVIDER_NAME, sync_volcengine_preset_models
 from app.schemas.model_config import CreateModelRequest, UpdateModelRequest, ModelConfigResponse
 
 router = APIRouter()
@@ -59,6 +61,28 @@ async def list_models(
     aiping_provider = aiping_provider_result.scalar_one_or_none()
     if aiping_provider:
         await sync_aiping_preset_models(db, user.id, aiping_provider)
+        await db.commit()
+
+    vidu_provider_result = await db.execute(
+        select(ApiProvider).where(
+            ApiProvider.user_id == user.id,
+            ApiProvider.name == VIDU_PROVIDER_NAME,
+        )
+    )
+    vidu_provider = vidu_provider_result.scalar_one_or_none()
+    if vidu_provider:
+        await sync_vidu_preset_models(db, user.id, vidu_provider)
+        await db.commit()
+
+    volcengine_provider_result = await db.execute(
+        select(ApiProvider).where(
+            ApiProvider.user_id == user.id,
+            ApiProvider.name == VOLCENGINE_PROVIDER_NAME,
+        )
+    )
+    volcengine_provider = volcengine_provider_result.scalar_one_or_none()
+    if volcengine_provider:
+        await sync_volcengine_preset_models(db, user.id, volcengine_provider)
         await db.commit()
 
     query = select(ModelConfig).where(ModelConfig.user_id == user.id)

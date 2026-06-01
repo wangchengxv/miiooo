@@ -24,7 +24,7 @@ from app.services.model_capabilities import (
     validate_video_request,
 )
 from app.services.video_gen import video_gen_service
-from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
+from app.services.user_api_key import get_user_model_provider_runtime
 from app.services.visual_styles import resolve_visual_style_text
 
 router = APIRouter()
@@ -96,13 +96,6 @@ async def generate_video(
     if not prompt:
         raise HTTPException(status_code=400, detail="分镜无画面描述")
 
-    key_data = await get_user_api_key(user.id, db)
-    if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-
-    _, default_video_watermark = await get_user_onelink_watermark_defaults(user.id, db)
-    api_key, base_url = key_data
-
     model = await resolve_user_model(
         db=db,
         user_id=user.id,
@@ -110,6 +103,15 @@ async def generate_video(
         requested_model=req.model,
         fallback_model=req.model,
     )
+    provider_runtime = await get_user_model_provider_runtime(
+        user.id,
+        db,
+        category="video",
+        requested_model=model,
+    )
+    if not provider_runtime:
+        raise HTTPException(status_code=400, detail="未配置视频模型对应服务商，请先在设置中配置")
+    api_key, base_url, _, model, _, default_video_watermark = provider_runtime
 
     visual_style = ""
     project_obj = (await db.execute(select(Project).where(Project.id == UUID(project_id)))).scalar_one_or_none()

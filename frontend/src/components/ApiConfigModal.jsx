@@ -23,17 +23,21 @@ const ONELINK_GUIDE_URL = 'https://gcn0je6sgrhe.feishu.cn/docx/S5jJdyONIoKbRsxGW
 const ONELINK_OFFICIAL_URL = 'http://www.onelinkai.cloud';
 const AIPING_DEFAULT_BASE_URL = 'https://aiping.cn/api';
 const AIPING_PLACEHOLDER_NOTE = '保存 AI Ping API Key 后，后端会自动完成 provider 配置、同步并启用 `MiniMax-Speech-2.8-hd` 配音模型；当前仍保留手动补充模型入口，便于后续扩展。';
+const VIDU_PLACEHOLDER_NOTE = '保存 Vidu API Key 后，后端会自动完成官方 Vidu provider 配置，并同步图片模型与视频模型；一个 API Key 可复用多个官方 Vidu 模型。';
+const VOLCENGINE_ARK_DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
+const VOLCENGINE_VOICE_DEFAULT_BASE_URL = 'https://openspeech.bytedance.com';
+const VOLCENGINE_PLACEHOLDER_NOTE = '保存 Volcengine Ark / Voice 凭证后，后端会自动同步 chat、image、video、voice 四类官方预置模型。若 Voice 凭证还需要额外 appid，可直接在 Voice API Key 中填写 JSON：{"appid":"...","token":"..."}。';
 const DEFAULT_PROVIDER_NAME = 'API服务商';
 const MODEL_TABS = ['对话模型', '图片模型', '视频模型', '配音模型'];
 const TAB_SLIDE_DURATION = 220;
 const MAX_PROVIDER_CARDS = 9;
-const MAX_CUSTOM_PROVIDERS = MAX_PROVIDER_CARDS - 2;
+const MAX_CUSTOM_PROVIDERS = MAX_PROVIDER_CARDS - 4;
 const PROVIDER_OPTIONS = [
   { label: 'OpenAI Compatible', value: 'openai-compatible' },
   { label: 'SiliconFlow', value: 'siliconflow' },
-  { label: 'Volcengine', value: 'volcengine' },
 ];
 const PROVIDER_DEFAULT_BASE_URLS = {};
+const PROVIDER_CARD_WIDTH_CLASS = 'w-[calc((100%-48px)/4)]';
 
 function createEmptyModelDraft() {
   return { name: '', identifier: '', note: '' };
@@ -88,6 +92,20 @@ function createDefaultState() {
     aipingApiKeyMasked: '',
     aipingBaseUrl: AIPING_DEFAULT_BASE_URL,
     aipingCreatedDate: '',
+    volcengineProviderId: null,
+    volcengineEnabled: false,
+    volcengineArkApiKey: '',
+    volcengineArkApiKeyMasked: '',
+    volcengineArkBaseUrl: VOLCENGINE_ARK_DEFAULT_BASE_URL,
+    volcengineVoiceApiKey: '',
+    volcengineVoiceApiKeyMasked: '',
+    volcengineVoiceBaseUrl: VOLCENGINE_VOICE_DEFAULT_BASE_URL,
+    volcengineCreatedDate: '',
+    viduProviderId: null,
+    viduEnabled: false,
+    viduApiKey: '',
+    viduApiKeyMasked: '',
+    viduCreatedDate: '',
     customProviders: [],
     customProviderDraft: createCustomProviderDraft(),
     onelinkModelsByTab: {
@@ -102,8 +120,22 @@ function createDefaultState() {
       '视频模型': [],
       '配音模型': [],
     },
+    volcengineModelsByTab: {
+      '对话模型': [],
+      '图片模型': [],
+      '视频模型': [],
+      '配音模型': [],
+    },
+    viduModelsByTab: {
+      '对话模型': [],
+      '图片模型': [],
+      '视频模型': [],
+      '配音模型': [],
+    },
     onelinkModelDraft: createEmptyModelDraft(),
     aipingModelDraft: createEmptyModelDraft(),
+    volcengineModelDraft: createEmptyModelDraft(),
+    viduModelDraft: createEmptyModelDraft(),
     customProviderModelDraft: createEmptyModelDraft(),
   };
 }
@@ -605,15 +637,29 @@ function MainModal({
   aipingEnabled,
   aipingModelsByTab,
   aipingCreatedDate,
+  volcengineConfigured,
+  volcengineEnabled,
+  volcengineModelsByTab,
+  volcengineCreatedDate,
+  viduConfigured,
+  viduEnabled,
+  viduModelsByTab,
+  viduCreatedDate,
   onClose,
   onOpenOneLink,
   onOpenAiPing,
+  onOpenVolcengine,
+  onOpenVidu,
   onOpenCustomProvider,
   onComplete,
   onEditOneLink,
   onEditAiPing,
+  onEditVolcengine,
+  onEditVidu,
   onToggleOneLink,
   onToggleAiPing,
+  onToggleVolcengine,
+  onToggleVidu,
   customProviders,
   canAddCustomProvider,
   onEditCustomProvider,
@@ -621,10 +667,14 @@ function MainModal({
   onDeleteCustomProvider,
   onTestOneLink,
   onTestAiPing,
+  onTestVolcengine,
+  onTestVidu,
   onTestCustomProvider,
 }) {
   const onelinkModelCount = countModels(onelinkModelsByTab);
   const aipingModelCount = countModels(aipingModelsByTab);
+  const volcengineModelCount = countModels(volcengineModelsByTab);
+  const viduModelCount = countModels(viduModelsByTab);
 
   return (
     <div className="[font-synthesis:none] flex h-[600px] w-[800px] max-w-[calc(100vw-48px)] flex-col overflow-hidden text-xs/4 antialiased">
@@ -645,7 +695,7 @@ function MainModal({
             API服务商
           </div>
           <div className="flex flex-wrap items-start gap-[16px] self-stretch">
-            <div className="w-[calc((100%-32px)/3)]">
+            <div className={PROVIDER_CARD_WIDTH_CLASS}>
               {onelinkConfigured ? (
                 <ConfiguredProviderCard
                   title="OneLinkAI"
@@ -661,7 +711,7 @@ function MainModal({
               )}
             </div>
 
-            <div className="w-[calc((100%-32px)/3)]">
+            <div className={PROVIDER_CARD_WIDTH_CLASS}>
               {aipingConfigured ? (
                 <ConfiguredProviderCard
                   title="AI Ping"
@@ -677,8 +727,40 @@ function MainModal({
               )}
             </div>
 
+            <div className={PROVIDER_CARD_WIDTH_CLASS}>
+              {volcengineConfigured ? (
+                <ConfiguredProviderCard
+                  title="Volcengine"
+                  modelCount={volcengineModelCount}
+                  date={volcengineCreatedDate || '--'}
+                  enabled={volcengineEnabled}
+                  onEdit={onEditVolcengine}
+                  onTest={() => onTestVolcengine('volcengine')}
+                  onToggle={onToggleVolcengine}
+                />
+              ) : (
+                <InitialProviderCard title="Volcengine" onConfigure={onOpenVolcengine} onToggle={onOpenVolcengine} />
+              )}
+            </div>
+
+            <div className={PROVIDER_CARD_WIDTH_CLASS}>
+              {viduConfigured ? (
+                <ConfiguredProviderCard
+                  title="Vidu"
+                  modelCount={viduModelCount}
+                  date={viduCreatedDate || '--'}
+                  enabled={viduEnabled}
+                  onEdit={onEditVidu}
+                  onTest={() => onTestVidu('vidu')}
+                  onToggle={onToggleVidu}
+                />
+              ) : (
+                <InitialProviderCard title="Vidu" onConfigure={onOpenVidu} onToggle={onOpenVidu} />
+              )}
+            </div>
+
             {customProviders.map((provider) => (
-              <div key={provider.id} className="w-[calc((100%-32px)/3)]">
+              <div key={provider.id} className={PROVIDER_CARD_WIDTH_CLASS}>
                 <CustomProviderCard
                   configured={provider.configured}
                   enabled={provider.enabled}
@@ -695,7 +777,7 @@ function MainModal({
             ))}
 
             {canAddCustomProvider ? (
-              <div className="w-[calc((100%-32px)/3)]">
+              <div className={PROVIDER_CARD_WIDTH_CLASS}>
                 <CustomProviderCard
                   configured={false}
                   enabled={false}
@@ -719,6 +801,10 @@ function MainModal({
             OneLinkAI 会根据后端预置模型自动同步当前账号可用模型，现已接入 {onelinkModelCount} 个模型。
             <br />
             AI Ping 现已支持输入 API Key 后自动完成 provider 配置，并同步启用 `MiniMax-Speech-2.8-hd` 配音模型。
+            <br />
+            Volcengine 现已支持一次配置 Ark / Voice 双凭证，并自动同步 chat / image / video / voice 四类模型，供统一模型开关与默认值管理复用。
+            <br />
+            Vidu 现已支持官方 API Key 独立配置，并会自动同步官方图片/视频模型供多个生成入口复用。
             <br />
             您也可以添加自定义 API 服务商，并为不同服务商维护独立模型列表。
           </div>
@@ -823,6 +909,7 @@ function ConfigModelModal({
   watermarkSettings = null,
   tabs = MODEL_TABS,
   helperText = '',
+  extraContent = null,
   activeTab,
   onChangeTab,
   modelsByTab,
@@ -943,6 +1030,8 @@ function ConfigModelModal({
           {helperText}
         </div>
       ) : null}
+
+      {extraContent}
 
       <div className="flex flex-1 flex-col items-start gap-[12px] self-stretch overflow-hidden min-h-0">
         <ModelTabs activeTab={resolvedActiveTab} onChange={onChangeTab} tabs={visibleTabs} />
@@ -1082,6 +1171,22 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       aipingBaseUrl: config.aipingBaseUrl ?? current.aipingBaseUrl,
       aipingCreatedDate: config.aipingCreatedDate ?? current.aipingCreatedDate,
       aipingModelsByTab: config.aipingModelsByTab ?? current.aipingModelsByTab,
+      volcengineProviderId: config.volcengineProviderId ?? current.volcengineProviderId,
+      volcengineEnabled: config.volcengineEnabled ?? current.volcengineEnabled,
+      volcengineArkApiKey: '',
+      volcengineArkApiKeyMasked: config.volcengineArkApiKeyMasked ?? current.volcengineArkApiKeyMasked,
+      volcengineArkBaseUrl: config.volcengineArkBaseUrl ?? current.volcengineArkBaseUrl,
+      volcengineVoiceApiKey: '',
+      volcengineVoiceApiKeyMasked: config.volcengineVoiceApiKeyMasked ?? current.volcengineVoiceApiKeyMasked,
+      volcengineVoiceBaseUrl: config.volcengineVoiceBaseUrl ?? current.volcengineVoiceBaseUrl,
+      volcengineCreatedDate: config.volcengineCreatedDate ?? current.volcengineCreatedDate,
+      volcengineModelsByTab: config.volcengineModelsByTab ?? current.volcengineModelsByTab,
+      viduProviderId: config.viduProviderId ?? current.viduProviderId,
+      viduEnabled: config.viduEnabled ?? current.viduEnabled,
+      viduApiKey: '',
+      viduApiKeyMasked: config.viduApiKeyMasked ?? current.viduApiKeyMasked,
+      viduCreatedDate: config.viduCreatedDate ?? current.viduCreatedDate,
+      viduModelsByTab: config.viduModelsByTab ?? current.viduModelsByTab,
       customProviders: config.customProviders ?? current.customProviders,
       ...extra,
     }));
@@ -1096,10 +1201,22 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
         ? savedConfig.onelinkProviderId
         : target === 'aiping'
           ? savedConfig.aipingProviderId
+          : target === 'volcengine'
+            ? savedConfig.volcengineProviderId
+          : target === 'vidu'
+            ? savedConfig.viduProviderId
         : target;
       const result = await apiTestConnection({
         providerId,
-        apiKey: target === 'onelink' ? state.onelinkApiKey : target === 'aiping' ? state.aipingApiKey : '',
+        apiKey: target === 'onelink'
+          ? state.onelinkApiKey
+          : target === 'aiping'
+            ? state.aipingApiKey
+            : target === 'volcengine'
+              ? state.volcengineArkApiKey
+            : target === 'vidu'
+              ? state.viduApiKey
+              : '',
       });
 
       showToast(result?.success ? 'success' : 'error', result?.message || (result?.success ? '连接成功！' : '连接失败'));
@@ -1198,6 +1315,8 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
 
   const openOneLinkConfig = () => setState((current) => ({ ...current, childView: 'onelink-config' }));
   const openAiPingConfig = () => setState((current) => ({ ...current, childView: 'aiping-config', activeModelTab: '配音模型' }));
+  const openVolcengineConfig = () => setState((current) => ({ ...current, childView: 'volcengine-config', activeModelTab: '对话模型' }));
+  const openViduConfig = () => setState((current) => ({ ...current, childView: 'vidu-config', activeModelTab: '图片模型' }));
   const openCustomProviderForm = () =>
     setState((current) => ({
       ...current,
@@ -1250,6 +1369,44 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       showToast('success', 'AI Ping 配置已保存');
     } catch (error) {
       showToast('error', error?.message || '保存 AI Ping 配置失败');
+    }
+  };
+
+  const saveVolcengineConfig = async () => {
+    try {
+      const savedConfig = await apiSaveApiConfig({
+        ...state,
+        mainConfigured: true,
+        volcengineEnabled: true,
+      });
+      applyRemoteConfig(savedConfig, {
+        childView: null,
+        volcengineModelDraft: createEmptyModelDraft(),
+        activeModelTab: '对话模型',
+      });
+      onConfigured?.();
+      showToast('success', 'Volcengine 配置已保存');
+    } catch (error) {
+      showToast('error', error?.message || '保存 Volcengine 配置失败');
+    }
+  };
+
+  const saveViduConfig = async () => {
+    try {
+      const savedConfig = await apiSaveApiConfig({
+        ...state,
+        mainConfigured: true,
+        viduEnabled: true,
+      });
+      applyRemoteConfig(savedConfig, {
+        childView: null,
+        viduModelDraft: createEmptyModelDraft(),
+        activeModelTab: '图片模型',
+      });
+      onConfigured?.();
+      showToast('success', 'Vidu 配置已保存');
+    } catch (error) {
+      showToast('error', error?.message || '保存 Vidu 配置失败');
     }
   };
 
@@ -1331,6 +1488,50 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       };
     });
 
+  const addVolcengineModel = () =>
+    setState((current) => {
+      const draft = current.volcengineModelDraft;
+      const tab = current.activeModelTab;
+      const newModel = {
+        id: `volcengineModels-${Date.now()}`,
+        name: draft.name.trim(),
+        modelId: draft.identifier.trim(),
+        identifier: draft.identifier.trim(),
+        description: draft.note.trim(),
+        enabled: true,
+        isNew: true,
+      };
+      const sorted = sortModels([...(current.volcengineModelsByTab[tab] ?? []), newModel]);
+      return {
+        ...current,
+        volcengineModelsByTab: { ...current.volcengineModelsByTab, [tab]: sorted },
+        volcengineModelDraft: createEmptyModelDraft(),
+        childView: 'volcengine-config',
+      };
+    });
+
+  const addViduModel = () =>
+    setState((current) => {
+      const draft = current.viduModelDraft;
+      const tab = current.activeModelTab;
+      const newModel = {
+        id: `viduModels-${Date.now()}`,
+        name: draft.name.trim(),
+        modelId: draft.identifier.trim(),
+        identifier: draft.identifier.trim(),
+        description: draft.note.trim(),
+        enabled: true,
+        isNew: true,
+      };
+      const sorted = sortModels([...(current.viduModelsByTab[tab] ?? []), newModel]);
+      return {
+        ...current,
+        viduModelsByTab: { ...current.viduModelsByTab, [tab]: sorted },
+        viduModelDraft: createEmptyModelDraft(),
+        childView: 'vidu-config',
+      };
+    });
+
   const addCustomProviderModel = () =>
     setState((current) => {
       const draft = current.customProviderModelDraft;
@@ -1386,6 +1587,30 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       };
     });
 
+  const deleteVolcengineModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        volcengineModelsByTab: {
+          ...current.volcengineModelsByTab,
+          [tab]: (current.volcengineModelsByTab[tab] ?? []).filter((m) => m.id !== modelId),
+        },
+      };
+    });
+
+  const deleteViduModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        viduModelsByTab: {
+          ...current.viduModelsByTab,
+          [tab]: (current.viduModelsByTab[tab] ?? []).filter((m) => m.id !== modelId),
+        },
+      };
+    });
+
   const deleteCustomProviderModel = (modelId) =>
     setState((current) => {
       const tab = current.activeModelTab;
@@ -1433,6 +1658,34 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       return {
         ...current,
         aipingModelsByTab: { ...current.aipingModelsByTab, [tab]: sortModels(updated) },
+      };
+    });
+
+  const toggleVolcengineModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      const updated = (current.volcengineModelsByTab[tab] ?? []).map((model) => {
+        if (model.id !== modelId) return model;
+        const nowEnabled = !model.enabled;
+        return { ...model, enabled: nowEnabled, isDefault: nowEnabled ? model.isDefault : false, isNew: false, justDisabled: !nowEnabled };
+      });
+      return {
+        ...current,
+        volcengineModelsByTab: { ...current.volcengineModelsByTab, [tab]: sortModels(updated) },
+      };
+    });
+
+  const toggleViduModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      const updated = (current.viduModelsByTab[tab] ?? []).map((model) => {
+        if (model.id !== modelId) return model;
+        const nowEnabled = !model.enabled;
+        return { ...model, enabled: nowEnabled, isDefault: nowEnabled ? model.isDefault : false, isNew: false, justDisabled: !nowEnabled };
+      });
+      return {
+        ...current,
+        viduModelsByTab: { ...current.viduModelsByTab, [tab]: sortModels(updated) },
       };
     });
 
@@ -1501,6 +1754,46 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       };
     });
 
+  const setVolcengineDefaultModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        volcengineModelsByTab: {
+          ...current.volcengineModelsByTab,
+          [tab]: sortModels(
+            (current.volcengineModelsByTab[tab] ?? []).map((model) => ({
+              ...model,
+              enabled: model.id === modelId ? true : model.enabled,
+              isDefault: model.id === modelId,
+              isNew: false,
+              justDisabled: model.id === modelId ? false : model.justDisabled,
+            })),
+          ),
+        },
+      };
+    });
+
+  const setViduDefaultModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        viduModelsByTab: {
+          ...current.viduModelsByTab,
+          [tab]: sortModels(
+            (current.viduModelsByTab[tab] ?? []).map((model) => ({
+              ...model,
+              enabled: model.id === modelId ? true : model.enabled,
+              isDefault: model.id === modelId,
+              isNew: false,
+              justDisabled: model.id === modelId ? false : model.justDisabled,
+            })),
+          ),
+        },
+      };
+    });
+
   const setCustomProviderDefaultModel = (modelId) =>
     setState((current) => {
       const tab = current.activeModelTab;
@@ -1544,6 +1837,10 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
         deleteOnelinkModel(id);
       } else if (type === 'aipingModel') {
         deleteAipingModel(id);
+      } else if (type === 'volcengineModel') {
+        deleteVolcengineModel(id);
+      } else if (type === 'viduModel') {
+        deleteViduModel(id);
       } else if (type === 'customProviderModel') {
         deleteCustomProviderModel(id);
       } else if (type === 'customProvider') {
@@ -1634,6 +1931,92 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onSave={addAipingModel}
           />
         );
+      case 'volcengine-config':
+        return (
+          <ConfigModelModal
+            title="配置 Volcengine API"
+            apiValue={state.volcengineArkApiKey}
+            apiPlaceholder={state.volcengineArkApiKeyMasked || '输入 Ark API Key'}
+            onApiChange={(event) => updateState('volcengineArkApiKey', event.target.value)}
+            helperText={VOLCENGINE_PLACEHOLDER_NOTE}
+            extraContent={(
+              <div className="flex flex-col gap-[12px] self-stretch">
+                <Field label="Ark Base URL">
+                  <TextInput
+                    value={state.volcengineArkBaseUrl}
+                    onChange={(event) => updateState('volcengineArkBaseUrl', event.target.value)}
+                    placeholder={VOLCENGINE_ARK_DEFAULT_BASE_URL}
+                  />
+                </Field>
+                <Field label="Voice API Key">
+                  <TextInput
+                    value={state.volcengineVoiceApiKey}
+                    onChange={(event) => updateState('volcengineVoiceApiKey', event.target.value)}
+                    placeholder={state.volcengineVoiceApiKeyMasked || '输入 Voice API Key'}
+                  />
+                </Field>
+                <Field label="Voice Base URL">
+                  <TextInput
+                    value={state.volcengineVoiceBaseUrl}
+                    onChange={(event) => updateState('volcengineVoiceBaseUrl', event.target.value)}
+                    placeholder={VOLCENGINE_VOICE_DEFAULT_BASE_URL}
+                  />
+                </Field>
+              </div>
+            )}
+            activeTab={state.activeModelTab}
+            onChangeTab={(tab) => updateState('activeModelTab', tab)}
+            modelsByTab={state.volcengineModelsByTab}
+            onAddModel={() => updateState('childView', 'edit-volcengine-model')}
+            onCancel={closeChild}
+            onSave={saveVolcengineConfig}
+            onToggleModel={toggleVolcengineModel}
+            onSetDefaultModel={setVolcengineDefaultModel}
+            onDeleteModel={(id) => requestDelete('volcengineModel', id)}
+            onTest={() => testConnection('volcengine')}
+          />
+        );
+      case 'edit-volcengine-model':
+        return (
+          <EditModelModal
+            draft={state.volcengineModelDraft}
+            title="添加模型"
+            onChange={(field, value) => updateDraft('volcengineModelDraft', field, value)}
+            onCancel={() => updateState('childView', 'volcengine-config')}
+            onSave={addVolcengineModel}
+          />
+        );
+      case 'vidu-config':
+        return (
+          <ConfigModelModal
+            title="配置 Vidu API"
+            apiValue={state.viduApiKey}
+            apiPlaceholder={state.viduApiKeyMasked || '输入你的API'}
+            onApiChange={(event) => updateState('viduApiKey', event.target.value)}
+            helperText={VIDU_PLACEHOLDER_NOTE}
+            tabs={['图片模型', '视频模型']}
+            activeTab={state.activeModelTab}
+            onChangeTab={(tab) => updateState('activeModelTab', tab)}
+            modelsByTab={state.viduModelsByTab}
+            onAddModel={() => updateState('childView', 'edit-vidu-model')}
+            onCancel={closeChild}
+            onSave={saveViduConfig}
+            onToggleModel={toggleViduModel}
+            onSetDefaultModel={setViduDefaultModel}
+            onDeleteModel={(id) => requestDelete('viduModel', id)}
+            onTest={() => testConnection('vidu')}
+          />
+        );
+      case 'edit-vidu-model':
+        return (
+          <EditModelModal
+            draft={state.viduModelDraft}
+            title="添加模型"
+            onChange={(field, value) => updateDraft('viduModelDraft', field, value)}
+            onCancel={() => updateState('childView', 'vidu-config')}
+            onSave={addViduModel}
+          />
+        );
       case 'custom-provider-form':
         return <CustomProviderModal draft={state.customProviderDraft} onChange={updateCustomProviderDraft} onCancel={closeChild} onAdd={addCustomProvider} />;
       case 'custom-provider-model-config':
@@ -1690,13 +2073,25 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             aipingEnabled={state.aipingEnabled}
             aipingModelsByTab={state.aipingModelsByTab}
             aipingCreatedDate={state.aipingCreatedDate}
+            volcengineConfigured={Boolean(state.volcengineProviderId)}
+            volcengineEnabled={state.volcengineEnabled}
+            volcengineModelsByTab={state.volcengineModelsByTab}
+            volcengineCreatedDate={state.volcengineCreatedDate}
+            viduConfigured={Boolean(state.viduProviderId)}
+            viduEnabled={state.viduEnabled}
+            viduModelsByTab={state.viduModelsByTab}
+            viduCreatedDate={state.viduCreatedDate}
             onClose={closeMain}
             onOpenOneLink={openOneLinkConfig}
             onOpenAiPing={openAiPingConfig}
+            onOpenVolcengine={openVolcengineConfig}
+            onOpenVidu={openViduConfig}
             onOpenCustomProvider={openCustomProviderForm}
             onComplete={closeMain}
             onEditOneLink={openOneLinkConfig}
             onEditAiPing={openAiPingConfig}
+            onEditVolcengine={openVolcengineConfig}
+            onEditVidu={openViduConfig}
             onToggleOneLink={() =>
               setState((current) => {
                 if (!current.onelinkProviderId) return { ...current, childView: 'onelink-config' };
@@ -1711,6 +2106,22 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
                 return { ...current, aipingEnabled: !current.aipingEnabled };
               })
             }
+            onToggleVolcengine={() =>
+              setState((current) => {
+                if (!current.volcengineProviderId) {
+                  return { ...current, childView: 'volcengine-config', activeModelTab: '对话模型' };
+                }
+                return { ...current, volcengineEnabled: !current.volcengineEnabled };
+              })
+            }
+            onToggleVidu={() =>
+              setState((current) => {
+                if (!current.viduProviderId) {
+                  return { ...current, childView: 'vidu-config', activeModelTab: '图片模型' };
+                }
+                return { ...current, viduEnabled: !current.viduEnabled };
+              })
+            }
             customProviders={state.customProviders}
             canAddCustomProvider={canAddCustomProvider}
             onEditCustomProvider={openCustomProviderConfig}
@@ -1718,6 +2129,8 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onDeleteCustomProvider={(id) => requestDelete('customProvider', id)}
             onTestOneLink={testConnection}
             onTestAiPing={testConnection}
+            onTestVolcengine={testConnection}
+            onTestVidu={testConnection}
             onTestCustomProvider={testConnection}
           />
 
