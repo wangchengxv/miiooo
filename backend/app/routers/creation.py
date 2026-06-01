@@ -3,7 +3,7 @@ import re
 import zipfile
 from math import gcd
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote, unquote, urlparse
 from uuid import UUID
 
@@ -28,10 +28,12 @@ from app.models.project import Project
 from app.models.user import User
 from app.models.video_clip import VideoClip
 from app.models.voice import Voice
+from app.schemas.tts import TTSAdvancedOptionsMixin, build_tts_provider_options
 from app.services.asset_recycle import apply_asset_visibility, mark_asset_deleted
 from app.services.image_gen import image_gen_service
 from app.services.model_capabilities import (
     infer_video_reference_mode,
+    resolve_optional_model_toggle,
     resolve_user_model,
     validate_image_request,
     validate_video_request,
@@ -49,7 +51,11 @@ from app.services.media_storage import (
     resolve_upload_path,
 )
 from app.services.tts import tts_service
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import (
+    get_user_api_key,
+    get_user_model_provider_credentials,
+    get_user_onelink_watermark_defaults,
+)
 from app.services.video_gen import video_gen_service
 from app.services.visual_styles import append_visual_styles
 from app.utils.url_security import validate_outbound_url
@@ -59,7 +65,13 @@ router = APIRouter()
 ALLOWED_ASPECT_RATIOS = {"16:9", "9:16", "1:1", "4:3"}
 ALLOWED_MEDIA_TYPES = {"image", "audio", "video"}
 ALLOWED_IMAGE_CATEGORIES = {"character", "scene", "prop", "storyboard", "reference"}
-CREATION_IMAGE_SOURCES = {"creation_image", "creation_upload", "creation_shot_image", "creation_shot_import"}
+CREATION_IMAGE_SOURCES = {
+    "creation_image",
+    "creation_upload",
+    "creation_shot_image",
+    "creation_shot_import",
+    "creation_video_frame_extract",
+}
 IMAGE_ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 IMAGE_ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 MAX_CREATION_IMAGE_SIZE = 20 * 1024 * 1024
@@ -90,6 +102,20 @@ CREATION_SHOT_IMPORT_CONFIG = {
         "label": "视频",
     },
 }
+
+
+async def _get_onelink_default_watermark(
+    user_id: UUID,
+    category: Literal["image", "video"],
+    db: AsyncSession,
+) -> bool:
+    default_image_watermark, default_video_watermark = await get_user_onelink_watermark_defaults(
+        user_id,
+        db,
+    )
+    if category == "image":
+        return default_image_watermark
+    return default_video_watermark
 
 
 async def _get_owned_project(
@@ -1047,6 +1073,7 @@ class CreationImageGenerateRequest(BaseModel):
     session_id: str | None = None
     shot_id: str | None = None
     project_id: str | None = None
+    watermark: bool | None = None
 
     def resolved_aspect_ratio(self) -> str:
         return (
@@ -1087,6 +1114,7 @@ class CreationShotImageGenerateRequest(BaseModel):
     category: str = Field(default="storyboard")
     save_to_assets: bool = True
     inherit_project_style: bool = True
+    watermark: bool | None = None
 
     def resolved_aspect_ratio(self, shot: CreationShot, session: CreationSession) -> str:
         return (
@@ -1112,12 +1140,12 @@ class CreationShotImageGenerateRequest(BaseModel):
         return normalized_size or None
 
 
-class CreationShotAudioGenerateRequest(BaseModel):
+class CreationShotAudioGenerateRequest(TTSAdvancedOptionsMixin):
     text: str | None = None
     voice_id: str = "zh-CN-XiaoxiaoNeural"
     speed: float = 1.0
     emotion: str | None = None
-    model: str = "tts-1"
+    model: str | None = None
 
 
 class CreationShotAudioResponse(BaseModel):
@@ -1137,13 +1165,19 @@ class CreationShotAudioResponse(BaseModel):
 class CreationVideoGenerateRequest(BaseModel):
     prompt: str
     model: str = "doubao-seedance-2.0"
+    generation_mode: str | None = None
     reference_mode: str = "full"
     ratio: str = "16:9"
     resolution: str = "720P"
     duration: float | int = 5
     with_audio: bool = True
+    audio_type: str | None = None
+    off_peak: bool | None = None
+    watermark: bool | None = None
     attachments: list["CreationAssetBinding"] | None = None
     mentions: list["CreationPromptMention"] | None = None
+    subjects: list["CreationVideoSubject"] | None = None
+    multiframe_segments: list["CreationVideoMultiframeSegment"] | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
     reference_video_url: str | None = None
@@ -1175,6 +1209,17 @@ class CreationAssetBinding(BaseModel):
     source: str | None = None
 
 
+class CreationVideoSubject(BaseModel):
+    name: str
+    images: list[str] = Field(default_factory=list)
+
+
+class CreationVideoMultiframeSegment(BaseModel):
+    prompt: str | None = None
+    key_image: str
+    duration: int | None = Field(default=None, ge=2, le=7)
+
+
 class CreationVideoCard(BaseModel):
     id: str
     asset_id: str
@@ -1186,6 +1231,7 @@ class CreationVideoCard(BaseModel):
     resolution: str | None = None
     model: str | None = None
     prompt: str | None = None
+    generation_mode: str | None = None
     reference_mode: str | None = None
     first_frame_url: str | None = None
     last_frame_url: str | None = None
@@ -1579,6 +1625,14 @@ async def _create_creation_image_task(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    default_image_watermark = await _get_onelink_default_watermark(user.id, "image", db)
+    watermark = resolve_optional_model_toggle(
+        model_id=model,
+        category="image",
+        capability_key="supports_watermark_toggle",
+        requested_value=req.watermark,
+        default_value=default_image_watermark,
+    )
     reference_images = _resolve_reference_images(req.model_dump())
     aspect_ratio = req.resolved_aspect_ratio()
     resolution = req.resolved_resolution()
@@ -1590,6 +1644,7 @@ async def _create_creation_image_task(
         resolution=resolution,
         count=count,
         reference_images=reference_images,
+        watermark=watermark,
     )
     aspect_ratio = validated["aspect_ratio"]
     resolution = validated["resolution"]
@@ -1621,6 +1676,7 @@ async def _create_creation_image_task(
             "count": count,
             "reference_images": reference_images,
             "referenceImages": reference_images,
+            "watermark": watermark,
             "session_id": str(session.id) if session else None,
             "shot_id": str(shot.id) if shot else None,
             "project_id": str(project.id) if project else None,
@@ -1652,6 +1708,7 @@ async def _create_creation_image_task(
         aspect_ratio=aspect_ratio,
         resolution=resolution,
         reference_images=reference_images,
+        watermark=watermark,
         count=count,
         asset_name=asset_name or req.asset_name,
         category=category or req.category,
@@ -1675,6 +1732,7 @@ async def _run_creation_image_task(
     aspect_ratio: str | None,
     resolution: str | None,
     reference_images: list[str],
+    watermark: bool | None,
     count: int,
     asset_name: str | None,
     category: str,
@@ -1734,6 +1792,7 @@ async def _run_creation_image_task(
                 resolution=resolution,
                 reference_images=reference_images,
                 n=count,
+                watermark=watermark,
             )
 
             for index, url in enumerate(urls, start=1):
@@ -1770,6 +1829,7 @@ async def _run_creation_image_task(
                             "resolution": resolution,
                             "reference_images": reference_images,
                             "referenceImages": reference_images,
+                            "watermark": watermark,
                             "session_id": str(session_id) if session_id else None,
                             "shot_id": str(shot_id) if shot_id else None,
                         },
@@ -2861,6 +2921,7 @@ async def generate_creation_shot_image(
         session_id=str(session.id),
         shot_id=shot_id,
         project_id=str(project.id) if project else None,
+        watermark=req.watermark,
     )
     return await _create_creation_image_task(
         req=proxy_req,
@@ -2891,11 +2952,25 @@ async def generate_creation_shot_audio(
     if not text:
         raise HTTPException(status_code=400, detail="镜头无可用配音文案")
 
-    key_data = await get_user_api_key(user.id, db)
+    key_data = await get_user_model_provider_credentials(
+        user.id,
+        db,
+        category="voice",
+        requested_model=req.model,
+    )
     if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
+        detail = "当前没有可用的配音模型，请先在 API 配置中启用一个 voice 模型"
+        if req.model:
+            detail = f"未找到可用的配音模型 {req.model}，请先在 API 配置中启用"
+        raise HTTPException(status_code=400, detail=detail)
 
-    api_key, base_url = key_data
+    api_key, base_url, provider_type, model_id = key_data
+    provider_options = build_tts_provider_options(
+        req,
+        default_voice_id=req.voice_id,
+        default_speed=req.speed,
+        default_emotion=req.emotion,
+    )
     try:
         tts_result = await tts_service.generate(
             text=text,
@@ -2903,21 +2978,24 @@ async def generate_creation_shot_audio(
             base_url=base_url,
             voice=req.voice_id,
             speed=req.speed,
-            model=req.model,
+            model=model_id,
+            provider_type=provider_type,
+            provider_options=provider_options,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"配音生成失败: {str(exc)}") from exc
 
-    audio_url = tts_result["url"]
-    if audio_url.startswith(("http://", "https://")):
-        try:
-            audio_url = await persist_remote_file(
-                audio_url,
-                _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="audio"),
-                fallback_extension=".mp3",
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"配音文件落盘失败: {str(exc)}") from exc
+    try:
+        audio_url = await persist_if_external(
+            tts_result["url"],
+            _resolve_creation_subdir(session_id=session.id, shot_id=shot.id, kind="audio"),
+            fallback_extension=get_media_fallback_extension("audio"),
+            url_label="创作镜头配音地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"配音文件落盘失败: {str(exc)}") from exc
+    if not audio_url:
+        raise HTTPException(status_code=502, detail="配音文件落盘失败: 未返回可保存的音频地址")
 
     clip = AudioClip(
         user_id=user.id,
@@ -2941,7 +3019,7 @@ async def generate_creation_shot_audio(
         category="audio",
         file_url=audio_url,
         prompt=text,
-        model=req.model,
+        model=model_id,
         metadata_json={
             "source": "creation_shot_audio",
             "clip_id": str(clip.id),
@@ -2949,9 +3027,13 @@ async def generate_creation_shot_audio(
             "shot_id": str(shot.id),
             "shot_number": shot.shot_number,
             "duration": tts_result["duration"],
+            "model": model_id,
+            "provider_type": provider_type,
             "voice_id": req.voice_id,
             "speed": req.speed,
             "emotion": req.emotion,
+            "tts_metadata": tts_result.get("metadata"),
+            "tts_request_options": provider_options,
         },
     )
     db.add(asset)
@@ -3017,6 +3099,14 @@ async def generate_creation_shot_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    default_video_watermark = await _get_onelink_default_watermark(user.id, "video", db)
+    watermark = resolve_optional_model_toggle(
+        model_id=model,
+        category="video",
+        capability_key="supports_watermark_toggle",
+        requested_value=req.watermark,
+        default_value=default_video_watermark,
+    )
     explicit_first_frame_url = req.first_frame_url
     first_frame_url = explicit_first_frame_url or shot.image_url
     reference_mode = (
@@ -3031,7 +3121,7 @@ async def generate_creation_shot_video(
     )
     validated = validate_video_request(
         model=model,
-        prompt=final_prompt,
+        prompt=prompt,
         ratio=req.ratio or session.aspect_ratio or "16:9",
         resolution=req.resolution,
         duration=req.duration,
@@ -3050,7 +3140,7 @@ async def generate_creation_shot_video(
         reference_audio_asset_id=req.reference_audio_asset_id,
         reference_image_asset_ids=req.reference_image_asset_ids or [],
         generate_audio=req.generate_audio,
-        watermark=req.watermark,
+        watermark=watermark,
     )
     effective_first_frame = None
     if validated["reference_mode"] in {"first_frame", "video_ref"}:
@@ -3085,7 +3175,7 @@ async def generate_creation_shot_video(
             ratio=ratio,
             generate_mode=req.generate_mode,
             generate_audio=req.generate_audio,
-            watermark=req.watermark,
+            watermark=watermark,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"视频生成失败: {str(exc)}") from exc
@@ -3157,6 +3247,7 @@ async def generate_creation_shot_video(
             "duration": clip.duration,
             "ratio": ratio,
             "resolution": validated["resolution"],
+            "watermark": watermark,
             "thumbnail_url": thumbnail_url,
         },
     )
@@ -3209,6 +3300,7 @@ def _asset_to_video_card(asset: Asset) -> CreationVideoCard:
         resolution=metadata.get("resolution") or asset.size,
         model=asset.model,
         prompt=asset.prompt,
+        generation_mode=metadata.get("generation_mode"),
         reference_mode=metadata.get("reference_mode"),
         first_frame_url=metadata.get("first_frame_url"),
         last_frame_url=metadata.get("last_frame_url"),
@@ -3267,12 +3359,21 @@ async def generate_creation_video(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    default_video_watermark = await _get_onelink_default_watermark(user.id, "video", db)
+    watermark = resolve_optional_model_toggle(
+        model_id=model,
+        category="video",
+        capability_key="supports_watermark_toggle",
+        requested_value=req.watermark,
+        default_value=default_video_watermark,
+    )
     validated = validate_video_request(
         model=model,
         prompt=req.prompt,
         ratio=req.ratio,
         resolution=req.resolution,
         duration=req.duration,
+        generation_mode=req.generation_mode,
         reference_mode=req.reference_mode,
         first_frame_url=req.first_frame_url,
         last_frame_url=req.last_frame_url,
@@ -3282,12 +3383,23 @@ async def generate_creation_video(
             item.model_dump(exclude_none=True)
             for item in (req.attachments or [])
         ],
+        subjects=[
+            item.model_dump(exclude_none=True)
+            for item in (req.subjects or [])
+        ],
+        multiframe_segments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.multiframe_segments or [])
+        ],
         first_frame_asset_id=req.first_frame_asset_id,
         last_frame_asset_id=req.last_frame_asset_id,
         reference_video_asset_id=req.reference_video_asset_id,
         reference_audio_asset_id=req.reference_audio_asset_id,
         reference_image_asset_ids=req.reference_image_asset_ids or [],
         generate_audio=req.with_audio,
+        audio_type=req.audio_type,
+        off_peak=req.off_peak,
+        watermark=watermark,
     )
 
     task = GenTask(
@@ -3301,11 +3413,15 @@ async def generate_creation_video(
         params={
             "prompt": req.prompt,
             "model": model,
+            "generation_mode": validated["generation_mode"],
             "reference_mode": validated["reference_mode"],
             "ratio": validated["ratio"],
             "resolution": validated["resolution"],
             "duration": validated["duration"],
             "with_audio": req.with_audio,
+            "audio_type": req.audio_type,
+            "off_peak": req.off_peak,
+            "watermark": watermark,
             "first_frame_url": req.first_frame_url,
             "last_frame_url": req.last_frame_url,
             "reference_video_url": req.reference_video_url,
@@ -3318,6 +3434,14 @@ async def generate_creation_video(
             "mentions": [
                 item.model_dump(exclude_none=True)
                 for item in (req.mentions or [])
+            ],
+            "subjects": [
+                item.model_dump(exclude_none=True)
+                for item in (req.subjects or [])
+            ],
+            "multiframe_segments": [
+                item.model_dump(exclude_none=True)
+                for item in (req.multiframe_segments or [])
             ],
             "attachments": [
                 item.model_dump(exclude_none=True)
@@ -3345,7 +3469,11 @@ async def generate_creation_video(
         resolution=validated["resolution"],
         duration=req.duration,
         with_audio=req.with_audio,
+        generation_mode=validated["generation_mode"],
         reference_mode=validated["reference_mode"],
+        audio_type=req.audio_type,
+        off_peak=req.off_peak,
+        watermark=watermark,
         first_frame_url=req.first_frame_url,
         last_frame_url=req.last_frame_url,
         reference_video_url=req.reference_video_url,
@@ -3358,6 +3486,14 @@ async def generate_creation_video(
         mentions=[
             item.model_dump(exclude_none=True)
             for item in (req.mentions or [])
+        ],
+        subjects=[
+            item.model_dump(exclude_none=True)
+            for item in (req.subjects or [])
+        ],
+        multiframe_segments=[
+            item.model_dump(exclude_none=True)
+            for item in (req.multiframe_segments or [])
         ],
         attachments=[
             item.model_dump(exclude_none=True)
@@ -3558,7 +3694,11 @@ async def _run_creation_video_task(
     resolution: str,
     duration: float | int,
     with_audio: bool,
+    generation_mode: str | None,
     reference_mode: str,
+    audio_type: str | None,
+    off_peak: bool | None,
+    watermark: bool | None,
     first_frame_url: str | None,
     last_frame_url: str | None,
     reference_video_url: str | None,
@@ -3569,6 +3709,8 @@ async def _run_creation_video_task(
     reference_audio_asset_id: str | None,
     reference_image_asset_ids: list[str] | None,
     mentions: list[dict] | None,
+    subjects: list[dict[str, Any]] | None,
+    multiframe_segments: list[dict[str, Any]] | None,
     attachments: list[dict] | None,
 ):
     async with async_session() as db:
@@ -3600,15 +3742,21 @@ async def _run_creation_video_task(
                 base_url=base_url,
                 model=model,
                 duration=duration,
+                generation_mode=generation_mode,
                 reference_mode=reference_mode,
                 first_frame_url=first_frame_url,
                 last_frame_url=last_frame_url,
                 resolution=resolution,
                 ratio=ratio,
                 generate_audio=with_audio,
+                audio_type=audio_type,
+                off_peak=bool(off_peak),
+                watermark=watermark,
                 reference_video_url=reference_video_url,
                 reference_audio_url=reference_audio_url,
                 mentions=mentions,
+                subjects=subjects,
+                multiframe_segments=multiframe_segments,
                 attachments=attachments,
                 first_frame_asset_id=first_frame_asset_id,
                 last_frame_asset_id=last_frame_asset_id,
@@ -3700,7 +3848,9 @@ async def _run_creation_video_task(
                 "duration": video_result.get("duration") or duration,
                 "ratio": ratio,
                 "resolution": resolution,
+                "generation_mode": generation_mode,
                 "reference_mode": reference_mode,
+                "watermark": watermark,
                 "first_frame_url": stored_first_frame_url,
                 "last_frame_url": stored_last_frame_url,
                 "with_audio": with_audio,
@@ -3725,12 +3875,15 @@ async def _run_creation_video_task(
 # ─── Creation Audio Endpoints ───────────────────────────────────────────────────
 
 
-class CreationAudioGenerateRequest(BaseModel):
+class CreationAudioGenerateRequest(TTSAdvancedOptionsMixin):
     text: str
     voice_id: str = "zh-CN-XiaoxiaoNeural"
     speed: float = 1.0
     emotion: str | None = None
-    model: str = "tts-1"
+    model: str | None = None
+    session_id: str | None = None
+    shot_id: str | None = None
+    project_id: str | None = None
 
 
 class CreationBatchAudioRequest(BaseModel):
@@ -3749,11 +3902,41 @@ async def generate_creation_audio(
     if len(req.text) > 4000:
         raise HTTPException(400, "Text too long (max 4000 chars)")
 
+    session, shot, project = await _resolve_creation_scope(
+        user=user,
+        db=db,
+        session_id=req.session_id,
+        shot_id=req.shot_id,
+        project_id=req.project_id,
+    )
+
     # Get user API key
-    key_data = await get_user_api_key(user.id, db)
+    key_data = await get_user_model_provider_credentials(
+        user.id,
+        db,
+        category="voice",
+        requested_model=req.model,
+    )
     if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
-    api_key, base_url = key_data
+        detail = "当前没有可用的配音模型，请先在 API 配置中启用一个 voice 模型"
+        if req.model:
+            detail = f"未找到可用的配音模型 {req.model}，请先在 API 配置中启用"
+        raise HTTPException(status_code=400, detail=detail)
+    api_key, base_url, provider_type, model_id = key_data
+
+    voice_row = await db.execute(select(Voice).where(Voice.voice_id == req.voice_id))
+    voice = voice_row.scalar_one_or_none()
+    if voice and voice.is_custom:
+        if voice.owner_user_id != user.id:
+            raise HTTPException(status_code=404, detail="音色不存在")
+        raise HTTPException(status_code=400, detail="自定义音色已真实落库，但当前尚未接通音色克隆配音，请先选择系统音色")
+
+    provider_options = build_tts_provider_options(
+        req,
+        default_voice_id=req.voice_id,
+        default_speed=req.speed,
+        default_emotion=req.emotion,
+    )
 
     # Call TTS service
     try:
@@ -3763,27 +3946,33 @@ async def generate_creation_audio(
             base_url=base_url,
             voice=req.voice_id,
             speed=req.speed,
-            model=req.model,
+            model=model_id,
+            provider_type=provider_type,
+            provider_options=provider_options,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"配音生成失败: {str(exc)}") from exc
 
     # Persist audio file
-    audio_url = result["url"]
-    if audio_url.startswith(("http://", "https://")):
-        try:
-            audio_url = await persist_remote_file(audio_url, "creation/audio", fallback_extension=".mp3")
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"配音文件落盘失败: {str(exc)}") from exc
+    try:
+        audio_url = await persist_if_external(
+            result["url"],
+            "creation/audio",
+            fallback_extension=get_media_fallback_extension("audio"),
+            url_label="创作配音地址",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"配音文件落盘失败: {str(exc)}") from exc
+    if not audio_url:
+        raise HTTPException(status_code=502, detail="配音文件落盘失败: 未返回可保存的音频地址")
 
     # Get voice name
-    voice_row = await db.execute(select(Voice).where(Voice.voice_id == req.voice_id))
-    voice = voice_row.scalar_one_or_none()
     voice_name = voice.name if voice else req.voice_id
 
     # Create AudioClip record
     clip = AudioClip(
         user_id=user.id,
+        project_id=project.id if project else None,
         text=req.text,
         voice_id=req.voice_id,
         audio_url=audio_url,
@@ -3799,19 +3988,31 @@ async def generate_creation_audio(
     # Create Asset record
     asset = Asset(
         user_id=user.id,
+        project_id=project.id if project else None,
         name=f"配音-{voice_name}",
         asset_type="audio",
         category="audio",
         file_url=audio_url,
+        prompt=req.text,
         thumbnail_url=None,
+        model=model_id,
         metadata_json={
             "source": "creation_audio",
             "clip_id": str(clip.id),
+            "session_id": str(session.id) if session else None,
+            "shot_id": str(shot.id) if shot else None,
+            "project_id": str(project.id) if project else None,
+            "model": model_id,
+            "provider_type": provider_type,
             "voice_id": req.voice_id,
             "voice_name": voice_name,
             "speed": req.speed,
             "emotion": req.emotion,
-            "text": req.text[:100],
+            "text": req.text,
+            "text_preview": req.text[:100],
+            "duration": result.get("duration", len(req.text) * 0.3),
+            "tts_metadata": result.get("metadata"),
+            "tts_request_options": provider_options,
         },
     )
     db.add(asset)
@@ -3822,7 +4023,10 @@ async def generate_creation_audio(
     return {
         "id": str(clip.id),
         "asset_id": str(asset.id),
+        "project_id": str(project.id) if project else None,
+        "name": asset.name,
         "text": clip.text,
+        "prompt": asset.prompt,
         "voice_id": clip.voice_id,
         "voice_name": voice_name,
         "audio_url": clip.audio_url,
@@ -3830,6 +4034,8 @@ async def generate_creation_audio(
         "speed": clip.speed,
         "emotion": clip.emotion,
         "is_favorite": clip.is_favorite,
+        "model": asset.model,
+        "metadata_json": asset.metadata_json,
         "created_at": clip.created_at.isoformat(),
     }
 
@@ -3880,10 +4086,14 @@ async def list_creation_audios(
         if deleted_asset and deleted_asset.is_deleted:
             continue
         asset = active_asset_map.get(str(r.id))
+        asset_metadata = dict(asset.metadata_json or {}) if asset and asset.metadata_json else {}
         items.append({
             "id": str(r.id),
             "asset_id": str(asset.id) if asset else None,
+            "project_id": str(r.project_id) if r.project_id else None,
+            "name": asset.name if asset else f"配音-{voice_map.get(r.voice_id, r.voice_id)}",
             "text": r.text,
+            "prompt": asset.prompt if asset and asset.prompt else r.text,
             "voice_id": r.voice_id,
             "voice_name": voice_map.get(r.voice_id, r.voice_id),
             "audio_url": r.audio_url,
@@ -3891,6 +4101,8 @@ async def list_creation_audios(
             "speed": r.speed,
             "emotion": r.emotion,
             "is_favorite": bool(r.is_favorite or (asset.is_starred if asset else False)),
+            "model": asset.model if asset else asset_metadata.get("model"),
+            "metadata_json": asset_metadata or None,
             "created_at": r.created_at.isoformat(),
         })
 
@@ -3925,10 +4137,14 @@ async def get_creation_audio_detail(
     if deleted_asset and deleted_asset.is_deleted:
         raise HTTPException(status_code=404, detail="配音不存在")
     asset = active_asset_map.get(str(clip.id))
+    asset_metadata = dict(asset.metadata_json or {}) if asset and asset.metadata_json else {}
     return {
         "id": str(clip.id),
         "asset_id": str(asset.id) if asset else None,
+        "project_id": str(clip.project_id) if clip.project_id else None,
+        "name": asset.name if asset else f"配音-{voice_name}",
         "text": clip.text,
+        "prompt": asset.prompt if asset and asset.prompt else clip.text,
         "voice_id": clip.voice_id,
         "voice_name": voice_name,
         "audio_url": clip.audio_url,
@@ -3936,6 +4152,8 @@ async def get_creation_audio_detail(
         "speed": clip.speed,
         "emotion": clip.emotion,
         "is_favorite": bool(clip.is_favorite or (asset.is_starred if asset else False)),
+        "model": asset.model if asset else asset_metadata.get("model"),
+        "metadata_json": asset_metadata or None,
         "created_at": clip.created_at.isoformat(),
     }
 

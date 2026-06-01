@@ -9,6 +9,9 @@ import {
   apiDownloadAsset,
   apiDownloadCreativeAsset,
   apiDownloadProjectAssets,
+  apiExtractAssetFrame,
+  apiGetAssetDetail,
+  apiGetCreativeAudioDetail,
   apiGetAssets,
   apiGetCreativeAssets,
   apiGetCreativeTrashAssets,
@@ -206,7 +209,7 @@ function PencilIcon({ color = 'currentColor' }) {
 
 function ImageIcon({ color = 'rgba(255,255,255,0.4)' }) {
   return (
-    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" style={{ flexShrink: 0 }}>
+    <svg width="100%" height="100%" viewBox="0 0 32 32" fill="none" style={{ display: 'block', flexShrink: 0 }}>
       <rect x="4" y="6" width="24" height="20" rx="3" stroke={color} strokeWidth="1.5" />
       <circle cx="11" cy="13" r="2.5" stroke={color} strokeWidth="1.5" />
       <path d="M5 22L11 15L16 20L21 14L27 22" stroke={color} strokeWidth="1.5" strokeLinejoin="round" />
@@ -216,7 +219,7 @@ function ImageIcon({ color = 'rgba(255,255,255,0.4)' }) {
 
 function VideoIcon({ color = 'rgba(255,255,255,0.4)' }) {
   return (
-    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" style={{ flexShrink: 0 }}>
+    <svg width="100%" height="100%" viewBox="0 0 32 32" fill="none" style={{ display: 'block', flexShrink: 0 }}>
       <rect x="4" y="7" width="24" height="18" rx="4" stroke={color} strokeWidth="1.5" />
       <path d="M14 12.5L20 16L14 19.5V12.5Z" fill={color} />
     </svg>
@@ -224,17 +227,27 @@ function VideoIcon({ color = 'rgba(255,255,255,0.4)' }) {
 }
 
 function Waveform() {
-  const bars = [6, 10, 8, 12, 7, 14, 9, 5, 11, 7, 13, 8];
+  const bars = [10, 16, 12, 20, 11, 24, 14, 8, 18, 11, 22, 12];
+  const barWidth = 1.5;
+  const gap = 1.25;
   return (
-    <div className="flex items-end gap-[2px]">
-      {bars.map((height, index) => (
-        <div
-          key={index}
-          className="w-[2px] rounded-full bg-white-30"
-          style={{ height: `${height}px` }}
-        />
-      ))}
-    </div>
+    <svg width="100%" height="100%" viewBox="0 0 32 24" fill="none" style={{ display: 'block' }}>
+      {bars.map((height, index) => {
+        const x = index * (barWidth + gap) + 3;
+        const y = (24 - height) / 2;
+        return (
+          <rect
+            key={index}
+            x={x}
+            y={y}
+            width={barWidth}
+            height={height}
+            rx={barWidth / 2}
+            fill="rgba(255,255,255,0.3)"
+          />
+        );
+      })}
+    </svg>
   );
 }
 
@@ -587,6 +600,14 @@ function AssetCard({
   onRestore,
 }) {
   const previewUrl = getPreviewImageUrl(asset, asset.type);
+  const placeholderIconStyle = {
+    width: 'clamp(20px, 24%, 32px)',
+    height: 'clamp(20px, 24%, 32px)',
+  };
+  const placeholderWaveformStyle = {
+    width: 'clamp(28px, 32%, 44px)',
+    height: 'clamp(16px, 18%, 24px)',
+  };
   const dateLabel = trashMode && asset.deletedAt
     ? `删除于 ${new Date(asset.deletedAt).toLocaleDateString('zh-CN')}`
     : `${asset.category || asset.type} · ${asset.createdAt ? new Date(asset.createdAt).toLocaleDateString('zh-CN') : '未记录'}`;
@@ -608,15 +629,21 @@ function AssetCard({
           <img src={previewUrl} alt={asset.name} className="h-full w-full object-cover" />
         ) : asset.type === 'video' ? (
           <div className="flex h-full w-full items-center justify-center">
-            <VideoIcon />
+            <div style={placeholderIconStyle}>
+              <VideoIcon />
+            </div>
           </div>
         ) : asset.type === 'audio' ? (
           <div className="flex h-full w-full items-center justify-center">
-            <Waveform />
+            <div style={placeholderWaveformStyle}>
+              <Waveform />
+            </div>
           </div>
         ) : (
           <div className="flex h-full w-full items-center justify-center">
-            <ImageIcon />
+            <div style={placeholderIconStyle}>
+              <ImageIcon />
+            </div>
           </div>
         )}
 
@@ -842,11 +869,32 @@ function ImageDetailModal({ asset, busy, trashMode = false, onClose, onCopyPromp
   );
 }
 
-function AssetDetailModal({ asset, busy, trashMode = false, onClose, onSaveName, onSaveDescription, onDownload, onToggleLike, onDelete, onRestore }) {
+function AssetDetailModal({
+  asset,
+  busy,
+  trashMode = false,
+  onClose,
+  onSaveName,
+  onSaveDescription,
+  onDownload,
+  onExtractFirstFrame,
+  onExtractLastFrame,
+  onToggleLike,
+  onDelete,
+  onRestore,
+}) {
   const [editingName, setEditingName] = useState(false);
   const [editingDescription, setEditingDescription] = useState(false);
   const [nameValue, setNameValue] = useState(asset.name);
   const [descriptionValue, setDescriptionValue] = useState(asset.raw?.description || asset.prompt || '');
+  const metadata = asset.raw?.metadata_json || asset.raw?.metadataJson || {};
+  const audioDurationNumber = Number(asset.duration);
+  const audioDurationLabel = Number.isFinite(audioDurationNumber) && audioDurationNumber > 0
+    ? `${audioDurationNumber % 1 === 0 ? audioDurationNumber : audioDurationNumber.toFixed(1)}s`
+    : '未记录';
+  const audioVoiceName = metadata.voice_name || asset.raw?.voice_name || asset.name || '未记录';
+  const audioSpeed = metadata.speed;
+  const audioEmotion = metadata.emotion;
 
   useEffect(() => {
     setNameValue(asset.name);
@@ -972,6 +1020,10 @@ function AssetDetailModal({ asset, busy, trashMode = false, onClose, onSaveName,
 
             <DetailRow label="资产类型" value={asset.type === 'audio' ? '音频' : asset.type === 'video' ? '视频' : '图片'} />
             <DetailRow label="分类" value={asset.category || '未记录'} />
+            {asset.type === 'audio' ? <DetailRow label="音色" value={audioVoiceName} /> : null}
+            {asset.type === 'audio' ? <DetailRow label="时长" value={audioDurationLabel} /> : null}
+            {asset.type === 'audio' ? <DetailRow label="语速" value={audioSpeed !== undefined && audioSpeed !== null && audioSpeed !== '' ? `${audioSpeed}x` : '未记录'} /> : null}
+            {asset.type === 'audio' ? <DetailRow label="情绪" value={audioEmotion || '未记录'} /> : null}
             <DetailRow label="模型" value={asset.model || '未记录'} />
             <DetailRow label="创建时间" value={asset.createdAt ? new Date(asset.createdAt).toLocaleString('zh-CN') : '未记录'} />
           </div>
@@ -988,6 +1040,18 @@ function AssetDetailModal({ asset, busy, trashMode = false, onClose, onSaveName,
               </ActionButton>
             ) : (
               <>
+                {asset.type === 'video' && onExtractFirstFrame ? (
+                  <ActionButton onClick={onExtractFirstFrame} disabled={busy}>
+                    <ImageIcon color="currentColor" />
+                    提取首帧
+                  </ActionButton>
+                ) : null}
+                {asset.type === 'video' && onExtractLastFrame ? (
+                  <ActionButton onClick={onExtractLastFrame} disabled={busy}>
+                    <ImageIcon color="currentColor" />
+                    提取尾帧
+                  </ActionButton>
+                ) : null}
                 <ActionButton onClick={onToggleLike} disabled={busy}>
                   <StarIcon filled={asset.starred} />
                   {asset.starred ? '取消收藏' : '收藏资源'}
@@ -1415,6 +1479,34 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
     }
   };
 
+  const handleExtractAssetFrame = async (asset, position) => {
+    if (!asset?.id) {
+      pushNotice('当前视频缺少可提帧的资产信息', 'error');
+      return;
+    }
+    const label = position === 'last' ? '尾帧' : '首帧';
+    try {
+      setBusyAssetId(asset.id);
+      const extracted = await apiExtractAssetFrame(asset.id, position);
+      const extractedDetail = await apiGetAssetDetail(extracted?.id);
+      const nextDetailAsset = {
+        ...(extractedDetail || extracted),
+        sourceKind: asset.sourceKind,
+        creativeType: asset.sourceKind === 'creative' ? 'image' : undefined,
+      };
+      if (asset.sourceKind === 'creative') {
+        setCreativeAssets(await apiGetCreativeAssets());
+      }
+      setDetailAsset(nextDetailAsset);
+      pushNotice(`已提取${label}，已为你打开图片预览`, 'success');
+    } catch (error) {
+      console.error(`提取${label}失败`, error);
+      pushNotice(error?.message || `提取${label}失败`, 'error');
+    } finally {
+      setBusyAssetId(null);
+    }
+  };
+
   const handleProjectRenameConfirm = async () => {
     if (!renameProject || !renameProjectName.trim()) return;
     try {
@@ -1500,6 +1592,35 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
     } catch (error) {
       console.error('复制提示词失败', error);
       pushNotice('复制失败，请手动复制', 'error');
+    }
+  };
+
+  const handleOpenDetail = async (asset) => {
+    setDetailAsset(asset);
+
+    if (asset.sourceKind !== 'creative' || asset.creativeType !== 'dubbing' || !asset.id) {
+      return;
+    }
+
+    try {
+      setBusyAssetId(asset.id);
+      const detail = await apiGetCreativeAudioDetail(asset.id, asset.assetId || asset.raw?.asset_id);
+      if (!detail) return;
+      setDetailAsset((prev) => (
+        prev?.id === asset.id
+          ? {
+            ...prev,
+            ...detail,
+            sourceKind: asset.sourceKind,
+            creativeType: asset.creativeType,
+          }
+          : prev
+      ));
+    } catch (error) {
+      console.error('加载配音详情失败', error);
+      pushNotice(error?.message || '加载配音详情失败', 'error');
+    } finally {
+      setBusyAssetId(null);
     }
   };
 
@@ -1631,7 +1752,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                           return next;
                         });
                       }}
-                      onOpenDetail={() => setDetailAsset(asset)}
+                      onOpenDetail={() => handleOpenDetail(asset)}
                       onToggleStar={() => handleToggleStar(asset)}
                       onTogglePrimary={() => handleTogglePrimary(asset)}
                       onDelete={() => requestDeleteAsset(asset)}
@@ -1718,7 +1839,7 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
                                 return next;
                               });
                             }}
-                            onOpenDetail={() => setDetailAsset(asset)}
+                            onOpenDetail={() => handleOpenDetail(asset)}
                             onToggleStar={() => handleToggleStar(asset)}
                             onTogglePrimary={() => {}}
                             onDelete={() => requestDeleteAsset(asset)}
@@ -1792,6 +1913,8 @@ export default function AssetsPage({ projects = [], onProjectRename, onProjectDe
           onSaveName={handleSaveAssetName}
           onSaveDescription={handleSaveAssetDescription}
           onDownload={() => handleDownloadAsset(detailAsset)}
+          onExtractFirstFrame={!trashMode && detailAsset.type === 'video' ? () => handleExtractAssetFrame(detailAsset, 'first') : undefined}
+          onExtractLastFrame={!trashMode && detailAsset.type === 'video' ? () => handleExtractAssetFrame(detailAsset, 'last') : undefined}
           onToggleLike={() => handleToggleStar(detailAsset)}
           onDelete={() => requestDeleteAsset(detailAsset)}
           onRestore={() => handleRestoreAsset(detailAsset)}

@@ -3,12 +3,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
+from app.database import ensure_runtime_schema_compatibility
 from app.routers import auth, users, providers, models, projects, llm, episodes, subjects, upload, assets, storyboards, tasks, voices, audio_clips, video_clips, compositions, notifications, exports, images, user_styles, workbench, creation, project_scripts
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Miioo API", version="0.1.0")
     allow_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @app.on_event("startup")
+    async def _ensure_runtime_schema_compatibility() -> None:
+        await ensure_runtime_schema_compatibility()
 
     app.add_middleware(
         CORSMiddleware,

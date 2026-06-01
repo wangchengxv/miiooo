@@ -1,9 +1,7 @@
-function getDefaultApiBaseUrl() {
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    return `${window.location.protocol}//${window.location.hostname}:8000`
-  }
+const DEFAULT_API_BASE_URL = 'http://localhost:8000'
 
-  return 'http://localhost:8000'
+function getDefaultApiBaseUrl() {
+  return DEFAULT_API_BASE_URL
 }
 
 const API_BASE_URL = (

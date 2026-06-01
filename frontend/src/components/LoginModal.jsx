@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { sendVerificationCode, loginWithPhone, loginWithPassword, bindPhone } from '../api/auth';
+import FloatingToast from './FloatingToast';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
 const FONT_MEDIUM = "'AlibabaPuHuiTi_2_65_Medium','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -48,6 +49,39 @@ function SuccessIcon() {
       </g>
     </svg>
   );
+}
+
+function useAgreementReminder(message = '请先勾选《用户协议》与《隐私政策》') {
+  const [shakeToken, setShakeToken] = useState(0);
+  const [toasts, setToasts] = useState([]);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+    }
+  }, []);
+
+  const showAgreementReminder = useCallback(() => {
+    setShakeToken((value) => value + 1);
+
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+    }
+
+    const id = Date.now();
+    setToasts([{ id, type: 'error', message }]);
+    timerRef.current = window.setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+      timerRef.current = null;
+    }, 2500);
+  }, [message]);
+
+  return {
+    shakeToken,
+    toasts,
+    showAgreementReminder,
+  };
 }
 
 function ModalHeader({ onClose }) {
@@ -356,9 +390,19 @@ function PrimaryButton({ children, onClick }) {
   );
 }
 
-function Agreement({ checked, onToggle }) {
+function Agreement({ checked, onToggle, shakeToken = 0 }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: 0 }}>
+    <div
+      key={shakeToken}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: 0,
+        animation: shakeToken ? 'login-agreement-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97)' : undefined,
+        transformOrigin: 'center',
+      }}
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -448,6 +492,7 @@ function PhoneLoginView({ onLogin, onChangeTab }) {
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState({ type: '', message: '' });
+  const { shakeToken, toasts, showAgreementReminder } = useAgreementReminder();
 
   const handleLogin = async () => {
     const normalizedPhone = phone.trim();
@@ -456,6 +501,7 @@ function PhoneLoginView({ onLogin, onChangeTab }) {
 
     if (!agreed) {
       setStatus({ type: 'error', message: '请先阅读并同意用户协议与隐私政策' });
+      showAgreementReminder();
       return;
     }
     if (!/^\d{11}$/.test(normalizedPhone)) {
@@ -494,12 +540,13 @@ function PhoneLoginView({ onLogin, onChangeTab }) {
   const actionPanel = (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
       <PrimaryButton onClick={handleLogin}>{submitting ? '登录中...' : '登录'}</PrimaryButton>
-      <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
+      <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} shakeToken={shakeToken} />
     </div>
   );
 
   return (
     <>
+      <FloatingToast toasts={toasts} />
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 24, width: '100%', paddingLeft: 32, paddingRight: 32, flex: 1, backgroundColor: '#161616' }}>
         <Tabs tab="phone" onChange={onChangeTab} />
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, alignSelf: 'stretch', padding: 0 }}>
@@ -550,9 +597,20 @@ function PhoneLoginView({ onLogin, onChangeTab }) {
 
 function WechatView({ onBackToPhone, onScanSuccess }) {
   const [agreed, setAgreed] = useState(false);
+  const { shakeToken, toasts, showAgreementReminder } = useAgreementReminder();
+
+  const handleScanSuccess = () => {
+    if (!agreed) {
+      showAgreementReminder();
+      return;
+    }
+
+    onScanSuccess?.();
+  };
 
   return (
     <>
+      <FloatingToast toasts={toasts} />
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 24, paddingLeft: 32, paddingRight: 32, alignSelf: 'stretch', flex: 1, backgroundColor: '#161616' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 24, alignSelf: 'stretch', padding: 0 }}>
           <TabButton active={false} onClick={onBackToPhone}>手机号</TabButton>
@@ -560,7 +618,7 @@ function WechatView({ onBackToPhone, onScanSuccess }) {
         </div>
         <button
           type="button"
-          onClick={onScanSuccess}
+          onClick={handleScanSuccess}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -588,7 +646,7 @@ function WechatView({ onBackToPhone, onScanSuccess }) {
         </button>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, justifyContent: 'space-between', width: '100%', backgroundColor: '#161616', padding: 32 }}>
-        <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} />
+        <Agreement checked={agreed} onToggle={() => setAgreed((value) => !value)} shakeToken={shakeToken} />
       </div>
     </>
   );
@@ -691,6 +749,7 @@ export default function LoginModal({ open, onClose, onSuccess }) {
       }}
       onClick={handleClose}
     >
+      <style>{'@keyframes login-agreement-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-6px); } 40% { transform: translateX(5px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }'}</style>
       <div
         style={{
           display: 'flex',

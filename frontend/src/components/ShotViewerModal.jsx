@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import Toggle from './Toggle';
 import { apiUpdateShotFinalized } from '../api/storyboard';
+import { apiExtractAssetFrame } from '../api/assets';
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -175,6 +176,8 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
   const [volume, setVolume] = useState(0.7);
   const [finalized, setFinalized] = useState(shot?.finalized ?? false);
   const [downloading, setDownloading] = useState(false);
+  const [extractingPosition, setExtractingPosition] = useState('');
+  const [extractNotice, setExtractNotice] = useState(null);
   const promptRaw = shot?.genParams?.prompt_raw || shot?.prompt || '';
   const promptResolved = shot?.genParams?.prompt_resolved || '';
   const hasResolvedPrompt = Boolean(promptResolved && promptResolved !== promptRaw);
@@ -246,6 +249,27 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
       a.click();
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleExtractFrame = async (position) => {
+    if (!shot?.assetId || extractingPosition) return;
+    const label = position === 'last' ? '尾帧' : '首帧';
+    try {
+      setExtractingPosition(position);
+      setExtractNotice(null);
+      await apiExtractAssetFrame(shot.assetId, position);
+      setExtractNotice({
+        tone: 'success',
+        message: `已提取${label}，可在资产库图片中查看`,
+      });
+    } catch (error) {
+      setExtractNotice({
+        tone: 'error',
+        message: error?.message || `提取${label}失败`,
+      });
+    } finally {
+      setExtractingPosition('');
     }
   };
 
@@ -494,8 +518,78 @@ export default function ShotViewerModal({ shot, onClose, onFinalizeChange }) {
             {/* 弹性空白 */}
             <div style={{ flex: 1 }} />
 
-            {/* 下载按钮 */}
-            <div style={{ padding: '16px 20px 20px' }}>
+            {/* 底部动作区 */}
+            <div style={{ padding: '16px 20px 20px', display: 'grid', gap: '8px' }}>
+              {extractNotice?.message ? (
+                <div
+                  style={{
+                    borderRadius: '8px',
+                    border: `1px solid ${extractNotice.tone === 'error' ? 'rgba(255,107,107,0.2)' : 'rgba(45,195,225,0.2)'}`,
+                    backgroundColor: extractNotice.tone === 'error' ? 'rgba(255,107,107,0.08)' : 'rgba(45,195,225,0.08)',
+                    padding: '10px 12px',
+                    fontFamily: FONT,
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                    color: extractNotice.tone === 'error' ? 'rgba(255,148,148,0.9)' : 'rgba(125,228,244,0.92)',
+                  }}
+                >
+                  {extractNotice.message}
+                </div>
+              ) : null}
+              {shot?.assetId ? (
+                <button
+                  onClick={() => handleExtractFrame('first')}
+                  disabled={Boolean(extractingPosition) || !shot?.videoUrl}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                    width: '100%', height: '40px', borderRadius: '8px',
+                    backgroundColor: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    cursor: extractingPosition || !shot?.videoUrl ? 'not-allowed' : 'pointer',
+                    opacity: extractingPosition || !shot?.videoUrl ? 0.5 : 1,
+                    transition: 'opacity 0.12s, background-color 0.12s',
+                    outline: 'none',
+                  }}
+                  onMouseEnter={(e) => { if (!extractingPosition && shot?.videoUrl) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.12)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)'; }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
+                    <rect x="1.75" y="2.333" width="10.5" height="9.333" rx="1.5" stroke="rgba(255,255,255,0.6)" />
+                    <circle cx="4.958" cy="5.25" r="1.042" fill="rgba(255,255,255,0.6)" />
+                    <path d="M12.25 9.625L9.441 7.048C9.172 6.801 8.753 6.804 8.487 7.054L6.929 8.516L5.52 7.2C5.254 6.951 4.838 6.949 4.57 7.195L1.75 9.771" stroke="rgba(255,255,255,0.6)" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>
+                    {extractingPosition === 'first' ? '提取中…' : '提取首帧'}
+                  </span>
+                </button>
+              ) : null}
+              {shot?.assetId ? (
+                <button
+                  onClick={() => handleExtractFrame('last')}
+                  disabled={Boolean(extractingPosition) || !shot?.videoUrl}
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+                    width: '100%', height: '40px', borderRadius: '8px',
+                    backgroundColor: 'rgba(255,255,255,0.08)',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    cursor: extractingPosition || !shot?.videoUrl ? 'not-allowed' : 'pointer',
+                    opacity: extractingPosition || !shot?.videoUrl ? 0.5 : 1,
+                    transition: 'opacity 0.12s, background-color 0.12s',
+                    outline: 'none',
+                  }}
+                  onMouseEnter={(e) => { if (!extractingPosition && shot?.videoUrl) e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.12)'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)'; }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ flexShrink: 0 }}>
+                    <rect x="1.75" y="2.333" width="10.5" height="9.333" rx="1.5" stroke="rgba(255,255,255,0.6)" />
+                    <circle cx="4.958" cy="5.25" r="1.042" fill="rgba(255,255,255,0.6)" />
+                    <path d="M12.25 9.625L9.441 7.048C9.172 6.801 8.753 6.804 8.487 7.054L6.929 8.516L5.52 7.2C5.254 6.951 4.838 6.949 4.57 7.195L1.75 9.771" stroke="rgba(255,255,255,0.6)" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <span style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '16px', color: 'rgba(255,255,255,0.6)', letterSpacing: '0.01em' }}>
+                    {extractingPosition === 'last' ? '提取中…' : '提取尾帧'}
+                  </span>
+                </button>
+              ) : null}
               <button
                 onClick={handleDownload}
                 disabled={downloading || !shot?.videoUrl}

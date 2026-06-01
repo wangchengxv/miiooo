@@ -18,11 +18,21 @@ class ImageGenService:
 
     def _normalize_model(self, model: str) -> str:
         normalized_model = (model or "").strip().lower()
-        vidu_aliases = {
-            "vidu-q2-turbo": "viduq2",
-            "viduq2-turbo": "viduq2",
-        }
-        return vidu_aliases.get(normalized_model, normalized_model)
+        if normalized_model in {"image-kling-v3", "image-kling-v3-omni"}:
+            return normalized_model
+        if normalized_model in {"kling-v2-1", "kling-v2", "kling-v3-image"}:
+            return "image-kling-v3"
+        if normalized_model in {"kling-image-o1", "kling-v3-omni-image"}:
+            return "image-kling-v3-omni"
+        if normalized_model == "image-vidu-q2":
+            return normalized_model
+        if normalized_model == "vidu-q2-turbo":
+            return "image-vidu-q2"
+        if normalized_model.startswith("image-vidu") and normalized_model.endswith("q2"):
+            return "image-vidu-q2"
+        if normalized_model.startswith("vidu" "q2"):
+            return "image-vidu-q2"
+        return normalized_model
 
     def _doubao_generation_url(self, base_url: str) -> str:
         return f"{base_url.rstrip('/')}/volc/api/v3/images/generations"
@@ -46,6 +56,44 @@ class ImageGenService:
     def _is_vidu_image_model(self, model: str) -> bool:
         normalized_model = self._normalize_model(model)
         return normalized_model.startswith("vidu") and not normalized_model.startswith("video-")
+
+    def _get_kling_image_route_config(
+        self,
+        model: str,
+        *,
+        reference_image_count: int = 0,
+    ) -> dict[str, str] | None:
+        normalized_model = self._normalize_model(model)
+        if normalized_model == "image-kling-v3-omni":
+            return {
+                "route": "omni-image",
+                "model_name": "image-kling-v3-omni",
+                "submit_path": "/kling/v1/images/omni-image",
+                "query_path": "/kling/v1/images/omni-image/{task_id}",
+                "task_label": "Kling omni-image",
+            }
+        if normalized_model == "image-kling-v3":
+            if reference_image_count == 1:
+                raise ValueError("image-kling-v3 仅支持纯文生图或多图参考生图；单图参考请改用 image-kling-v3-omni")
+            if reference_image_count >= 2:
+                return {
+                    "route": "multi-image2image",
+                    "model_name": "image-kling-v3",
+                    "submit_path": "/kling/v1/images/multi-image2image",
+                    "query_path": "/kling/v1/images/multi-image2image/{task_id}",
+                    "task_label": "Kling multi-image2image",
+                }
+            return {
+                "route": "generations",
+                "model_name": "image-kling-v3",
+                "submit_path": "/kling/v1/images/generations",
+                "query_path": "/kling/v1/images/generations/{task_id}",
+                "task_label": "Kling image generations",
+            }
+        return None
+
+    def _is_kling_image_model(self, model: str) -> bool:
+        return self._get_kling_image_route_config(model) is not None
 
     def _normalize_doubao_size(self, size: str) -> str:
         size_map = {
@@ -295,6 +343,73 @@ class ImageGenService:
             images.append(self._build_image_data_uri_from_base64(top_level_b64))
         return images
 
+    def _extract_kling_image_urls(self, payload: object) -> list[str]:
+        images: list[str] = []
+        seen: set[str] = set()
+
+        def _push(value: object) -> None:
+            normalized = str(value or "").strip()
+            if not normalized or normalized in seen:
+                return
+            seen.add(normalized)
+            images.append(normalized)
+
+        def _walk(node: object) -> None:
+            if isinstance(node, dict):
+                for key in ("url", "image", "image_url", "file_url"):
+                    _push(node.get(key))
+                for key in ("images", "items", "results", "result", "task_result", "data"):
+                    if key in node:
+                        _walk(node.get(key))
+                extracted = self._extract_generated_images(node)
+                for item in extracted:
+                    _push(item)
+                return
+            if isinstance(node, list):
+                for item in node:
+                    _walk(item)
+
+        _walk(payload)
+        return images
+
+    def _extract_kling_task_id(self, data: dict) -> str:
+        candidates = [
+            data.get("task_id"),
+            data.get("id"),
+            data.get("data", {}).get("task_id") if isinstance(data.get("data"), dict) else None,
+        ]
+        for candidate in candidates:
+            normalized = str(candidate or "").strip()
+            if normalized:
+                return normalized
+        return ""
+
+    def _extract_kling_task_status(self, data: dict) -> str:
+        if isinstance(data.get("data"), dict):
+            payload = data["data"]
+            for key in ("task_status", "status", "state"):
+                normalized = str(payload.get(key) or "").strip().lower()
+                if normalized:
+                    return normalized
+        for key in ("task_status", "status", "state"):
+            normalized = str(data.get(key) or "").strip().lower()
+            if normalized:
+                return normalized
+        return ""
+
+    def _extract_kling_error(self, data: dict) -> str:
+        candidates = [
+            data.get("message"),
+            data.get("detail"),
+            data.get("error"),
+            data.get("data", {}).get("task_status_msg") if isinstance(data.get("data"), dict) else None,
+        ]
+        for candidate in candidates:
+            normalized = str(candidate or "").strip()
+            if normalized:
+                return normalized
+        return ""
+
     def _extract_gemini_generated_images(self, data: dict) -> list[str]:
         images: list[str] = []
         for candidate in data.get("candidates", []):
@@ -438,6 +553,41 @@ class ImageGenService:
 
         raise TimeoutError(f"Vidu 图片任务超时（>{max_wait}s）")
 
+    async def _poll_kling_image_task(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        task_id: str,
+        api_key: str,
+        base_url: str,
+        query_path: str,
+        task_label: str,
+        max_wait: int = 300,
+        poll_interval: int = 5,
+    ) -> list[str]:
+        start_time = time.time()
+        while time.time() - start_time < max_wait:
+            resp = await client.get(
+                f"{base_url.rstrip('/')}{query_path.format(task_id=task_id)}",
+                headers=self._headers(api_key),
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            status = self._extract_kling_task_status(data)
+            images = self._extract_kling_image_urls(data)
+            if status in {"succeed", "succeeded", "success", "completed", "finished"}:
+                if images:
+                    return images
+                raise ValueError(f"{task_label} 已完成，但未返回可用图片结果")
+            if images and not status:
+                return images
+            if status in {"failed", "error", "cancelled", "canceled"}:
+                error_message = self._extract_kling_error(data) or f"{task_label} 失败"
+                raise ValueError(error_message)
+            await asyncio.sleep(poll_interval)
+
+        raise TimeoutError(f"{task_label} 超时（>{max_wait}s）")
+
     async def generate(
         self,
         prompt: str,
@@ -449,9 +599,10 @@ class ImageGenService:
         resolution: str | None = None,
         reference_images: list[str] | None = None,
         n: int = 1,
-        watermark: bool = True,
+        watermark: bool | None = None,
     ) -> list[str]:
         resolved_model = self._normalize_model(model)
+        request_count = max(1, int(n or 1))
         normalized_reference_images = [
             self._prepare_reference_image_url(str(item))
             for item in (reference_images or [])
@@ -460,8 +611,74 @@ class ImageGenService:
         primary_reference_image = self._resolve_primary_reference_image(normalized_reference_images)
         try:
             async with httpx.AsyncClient(timeout=self._client_timeout(resolved_model)) as client:
+                if self._is_kling_image_model(resolved_model):
+                    route_config = self._get_kling_image_route_config(
+                        resolved_model,
+                        reference_image_count=len(normalized_reference_images),
+                    )
+                    if not route_config:
+                        raise ValueError(f"未识别的 Kling 图像模型: {model}")
+
+                    route = route_config["route"]
+                    payload = {
+                        "model_name": route_config["model_name"],
+                        "prompt": prompt,
+                        "callback_url": "",
+                        "external_task_id": "",
+                    }
+
+                    if route == "generations":
+                        payload["negative_prompt"] = ""
+                        payload["n"] = request_count
+                        if aspect_ratio:
+                            payload["aspect_ratio"] = aspect_ratio
+                    elif route == "omni-image":
+                        if not primary_reference_image:
+                            raise ValueError("Kling 图像 Omni 需要至少 1 张参考图")
+                        payload["image"] = primary_reference_image
+                        payload["n"] = 1
+                        if aspect_ratio:
+                            payload["aspect_ratio"] = aspect_ratio
+                    elif route == "multi-image2image":
+                        if len(normalized_reference_images) < 2:
+                            raise ValueError("Kling 多图参考生图需要至少 2 张参考图")
+                        payload["scene_image"] = normalized_reference_images[0]
+                        payload["subject_image_list"] = [
+                            {"subject_image": image}
+                            for image in normalized_reference_images[1:5]
+                        ]
+                        payload["n"] = 1
+                        if aspect_ratio:
+                            payload["aspect_ratio"] = aspect_ratio
+                    else:
+                        raise ValueError(f"未支持的 Kling 图像路由类型: {route}")
+
+                    resp = await client.post(
+                        f"{base_url.rstrip('/')}{route_config['submit_path']}",
+                        headers=self._headers(api_key),
+                        json=payload,
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    images = self._extract_kling_image_urls(data)
+                    if images:
+                        return images[:request_count]
+
+                    task_id = self._extract_kling_task_id(data)
+                    if not task_id:
+                        raise ValueError(f"{route_config['task_label']} 未返回 task_id 或图片结果")
+
+                    images = await self._poll_kling_image_task(
+                        client,
+                        task_id=task_id,
+                        api_key=api_key,
+                        base_url=base_url,
+                        query_path=route_config["query_path"],
+                        task_label=route_config["task_label"],
+                    )
+                    return images[:request_count]
+
                 if self._is_vidu_image_model(resolved_model):
-                    request_count = max(1, n)
                     images: list[str] = []
 
                     for _ in range(request_count):
@@ -511,7 +728,6 @@ class ImageGenService:
                     aspect_ratio_value = (aspect_ratio or "").strip() or "1:1"
                     image_size_value = self._normalize_gemini_image_size(resolution, size)
                     images: list[str] = []
-                    request_count = max(1, n)
 
                     for _ in range(request_count):
                         parts: list[dict] = [{"text": prompt}]
@@ -546,6 +762,7 @@ class ImageGenService:
                             "model": resolved_model,
                             "prompt": prompt,
                             "image": primary_reference_image,
+                            "n": request_count,
                             "size": self._normalize_doubao_size(size),
                             "output_format": "png",
                             "watermark": watermark,
@@ -559,6 +776,7 @@ class ImageGenService:
                         payload = {
                             "model": resolved_model,
                             "prompt": prompt,
+                            "n": request_count,
                             "response_format": "url",
                             "size": self._normalize_doubao_size(size),
                         }
@@ -575,7 +793,7 @@ class ImageGenService:
                     payload = {
                         "model": resolved_model,
                         "prompt": prompt,
-                        "n": n,
+                        "n": request_count,
                     }
                     if self._is_gpt_image_2_model(resolved_model):
                         normalized_gpt_size = self._normalize_gpt_image_2_size(

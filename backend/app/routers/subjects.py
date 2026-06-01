@@ -31,9 +31,13 @@ from app.schemas.subject_image import SubjectImageResponse
 from app.services.asset_recycle import apply_asset_visibility
 from app.services.subject_extract import extract_subjects
 from app.services.image_gen import image_gen_service
-from app.services.model_capabilities import resolve_user_model, validate_image_request
+from app.services.model_capabilities import (
+    resolve_optional_model_toggle,
+    resolve_user_model,
+    validate_image_request,
+)
 from app.services.media_storage import persist_remote_file, persist_uploaded_file, resolve_upload_path
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
 from app.services.visual_styles import append_visual_styles
 from app.utils.url_security import validate_outbound_url
 
@@ -690,11 +694,17 @@ class GenerateImageRequest(BaseModel):
     prompt: str | None = None
     model: str | None = None
     size: str = "2K"
-    watermark: bool = True
+    watermark: bool | None = None
     ratio: str | None = None
     resolution: str | None = None
+    count: int | None = None
+    image_count: int | None = None
+    imageCount: int | None = None
     generation_mode: str | None = None
     reference_mode: str | None = None
+
+    def resolved_count(self) -> int:
+        return self.image_count or self.imageCount or self.count or 1
 
 
 @router.post("/{subject_id}/reference-images/upload", response_model=SubjectReferenceImage, status_code=201)
@@ -829,13 +839,21 @@ async def generate_subject_image(
         requested_model=requested_model,
         fallback_model=requested_model,
     )
+    default_image_watermark, _ = await get_user_onelink_watermark_defaults(user.id, db)
+    watermark = resolve_optional_model_toggle(
+        model_id=model,
+        category="image",
+        capability_key="supports_watermark_toggle",
+        requested_value=req.watermark,
+        default_value=default_image_watermark,
+    )
     validated = validate_image_request(
         model=model,
         size=req.size,
         aspect_ratio=req.ratio,
         resolution=req.resolution,
-        count=1,
-        watermark=req.watermark,
+        count=req.resolved_count(),
+        watermark=watermark,
     )
 
     enhanced_prompt = await append_visual_styles(prompt, [project.visual_style], user.id, db)
@@ -859,7 +877,8 @@ async def generate_subject_image(
             aspect_ratio=validated["aspect_ratio"],
             resolution=validated["resolution"],
             reference_images=reference_images,
-            watermark=req.watermark,
+            n=validated["count"],
+            watermark=watermark,
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"图片生成失败: {str(e)}")
@@ -870,31 +889,39 @@ async def generate_subject_image(
     existing = await db.execute(select(SubjectImage).where(SubjectImage.subject_id == subject.id))
     has_existing = existing.scalars().first() is not None
 
-    persisted_url = await persist_remote_file(
-        urls[0],
-        f"subjects/{project_id}",
-        fallback_extension=".png",
-    )
+    img = None
+    asset = None
+    for index, remote_url in enumerate(urls):
+        persisted_url = await persist_remote_file(
+            remote_url,
+            f"subjects/{project_id}",
+            fallback_extension=".png",
+        )
 
-    img, asset = await _create_candidate_image_and_asset(
-        user_id=user.id,
-        project_id=project_id,
-        subject=subject,
-        image_url=persisted_url,
-        prompt=enhanced_prompt,
-        model=model,
-        size=validated["size"],
-        is_primary=not has_existing,
-        watermark=req.watermark,
-        ratio=validated["aspect_ratio"],
-        resolution=validated["resolution"],
-        generation_mode=normalized_generation_mode,
-        reference_mode=req.reference_mode,
-        db=db,
-    )
+        next_img, next_asset = await _create_candidate_image_and_asset(
+            user_id=user.id,
+            project_id=project_id,
+            subject=subject,
+            image_url=persisted_url,
+            prompt=enhanced_prompt,
+            model=model,
+            size=validated["size"],
+            is_primary=not has_existing and index == 0,
+            watermark=watermark,
+            ratio=validated["aspect_ratio"],
+            resolution=validated["resolution"],
+            generation_mode=normalized_generation_mode,
+            reference_mode=req.reference_mode,
+            db=db,
+        )
+        if img is None:
+            img = next_img
+            asset = next_asset
+            if not has_existing:
+                subject.image_url = persisted_url
 
-    if not has_existing:
-        subject.image_url = persisted_url
+    if img is None or asset is None:
+        raise HTTPException(status_code=502, detail="图片生成未返回可保存结果")
 
     await db.commit()
     await db.refresh(img)
@@ -1057,11 +1084,17 @@ class BatchGenerateRequest(BaseModel):
     subject_ids: list[str]
     model: str | None = None
     size: str = "2K"
-    watermark: bool = True
+    watermark: bool | None = None
     ratio: str | None = None
     resolution: str | None = None
+    count: int | None = None
+    image_count: int | None = None
+    imageCount: int | None = None
     generation_mode: str | None = None
     reference_mode: str | None = None
+
+    def resolved_count(self) -> int:
+        return self.image_count or self.imageCount or self.count or 1
 
 
 class BatchGenerateResult(BaseModel):
@@ -1086,6 +1119,14 @@ async def batch_generate_images(
 
     api_key, base_url = key_data
     model = req.model or await _get_default_image_model(user.id, db)
+    default_image_watermark, _ = await get_user_onelink_watermark_defaults(user.id, db)
+    watermark = resolve_optional_model_toggle(
+        model_id=model,
+        category="image",
+        capability_key="supports_watermark_toggle",
+        requested_value=req.watermark,
+        default_value=default_image_watermark,
+    )
 
     results: list[BatchGenerateResult] = []
     for sid in req.subject_ids:
@@ -1107,17 +1148,28 @@ async def batch_generate_images(
                 req.reference_mode,
                 db,
             )
+            validated = validate_image_request(
+                model=model,
+                size=req.size,
+                aspect_ratio=req.ratio,
+                resolution=req.resolution,
+                count=req.resolved_count(),
+                reference_images=reference_images,
+                watermark=watermark,
+            )
+            reference_images = validated["reference_images"]
 
             urls = await image_gen_service.generate(
                 prompt=enhanced_prompt,
                 api_key=api_key,
                 base_url=base_url,
                 model=model,
-                size=req.size,
-                aspect_ratio=req.ratio,
-                resolution=req.resolution,
+                size=validated["size"],
+                aspect_ratio=validated["aspect_ratio"],
+                resolution=validated["resolution"],
                 reference_images=reference_images,
-                watermark=req.watermark,
+                n=validated["count"],
+                watermark=watermark,
             )
             if not urls:
                 results.append(BatchGenerateResult(subject_id=sid, success=False, error="未返回结果"))
@@ -1126,33 +1178,35 @@ async def batch_generate_images(
             existing = await db.execute(select(SubjectImage).where(SubjectImage.subject_id == subject.id))
             has_existing = existing.scalars().first() is not None
 
-            persisted_url = await persist_remote_file(
-                urls[0],
-                f"subjects/{project_id}",
-                fallback_extension=".png",
-            )
+            first_persisted_url = None
+            for index, remote_url in enumerate(urls):
+                persisted_url = await persist_remote_file(
+                    remote_url,
+                    f"subjects/{project_id}",
+                    fallback_extension=".png",
+                )
+                await _create_candidate_image_and_asset(
+                    user_id=user.id,
+                    project_id=project_id,
+                    subject=subject,
+                    image_url=persisted_url,
+                    prompt=enhanced_prompt,
+                    model=model,
+                    size=validated["size"],
+                    is_primary=not has_existing and index == 0,
+                    watermark=watermark,
+                    ratio=validated["aspect_ratio"],
+                    resolution=validated["resolution"],
+                    generation_mode=normalized_generation_mode,
+                    reference_mode=req.reference_mode,
+                    db=db,
+                )
+                if first_persisted_url is None:
+                    first_persisted_url = persisted_url
+                    if not has_existing:
+                        subject.image_url = persisted_url
 
-            await _create_candidate_image_and_asset(
-                user_id=user.id,
-                project_id=project_id,
-                subject=subject,
-                image_url=persisted_url,
-                prompt=enhanced_prompt,
-                model=model,
-                size=req.size,
-                is_primary=not has_existing,
-                watermark=req.watermark,
-                ratio=req.ratio,
-                resolution=req.resolution,
-                generation_mode=normalized_generation_mode,
-                reference_mode=req.reference_mode,
-                db=db,
-            )
-
-            if not has_existing:
-                subject.image_url = persisted_url
-
-            results.append(BatchGenerateResult(subject_id=sid, success=True, image_url=persisted_url))
+            results.append(BatchGenerateResult(subject_id=sid, success=True, image_url=first_persisted_url))
         except HTTPException as e:
             results.append(BatchGenerateResult(subject_id=sid, success=False, error=e.detail))
         except Exception as e:

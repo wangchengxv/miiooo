@@ -47,6 +47,7 @@ class ProjectScriptChatRequest(BaseModel):
 class ProjectScriptSplitPreviewRequest(BaseModel):
     episode_count: int | None = Field(None, ge=1, le=200)
     model: str | None = None
+    split_mode: str = "rule_first"
 
 
 class ProjectScriptSplitPreviewItem(BaseModel):
@@ -58,11 +59,14 @@ class ProjectScriptSplitPreviewItem(BaseModel):
 
 class ProjectScriptSplitPreviewResponse(BaseModel):
     items: list[ProjectScriptSplitPreviewItem]
+    split_source: str = "ai"
 
 
 class ProjectScriptFinalizeRequest(BaseModel):
     episode_count: int | None = Field(None, ge=1, le=200)
     model: str | None = None
+    split_mode: str = "rule_first"
+    auto_extract_subjects: bool = False
 
 
 class ProjectScriptFinalizeResponse(BaseModel):
@@ -72,6 +76,11 @@ class ProjectScriptFinalizeResponse(BaseModel):
     selected_episode_number: int | None = None
     backup_history_id: str | None = None
     items: list[ProjectScriptSplitPreviewItem]
+    split_source: str = "ai"
+    extracted_episode_count: int = 0
+    subject_created_count: int = 0
+    subject_updated_count: int = 0
+    failed_episode_numbers: list[int] = Field(default_factory=list)
 
 
 class ProjectScriptApplySplitRequest(BaseModel):

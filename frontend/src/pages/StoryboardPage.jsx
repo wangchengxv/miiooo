@@ -4,6 +4,7 @@ import BatchDownloadModal from '../components/BatchDownloadModal';
 import ShotViewerModal from '../components/ShotViewerModal';
 import Toggle from '../components/Toggle';
 import AssetPickerModal from '../components/AssetPickerModal';
+import CapabilityInfoButton from '../components/CapabilityInfoButton';
 import { apiUploadFile, apiUploadVideo, apiGenerateImage, apiGenerateVideo, apiCreateShot, apiUpdateShot, apiDeleteShot, apiReorderShots, apiGetShots } from '../api/storyboard';
 import { apiGetModels } from '../api/subject';
 import { apiGetProjectAssets, apiGetCreativeAssets } from '../api/assets';
@@ -13,6 +14,7 @@ import {
   getImageCapabilitySummary,
   getImageModelCapabilities,
   getVideoAttachmentQuotaSummary,
+  getVideoCapabilitySummary,
   getVideoModelCapabilities,
   resolveImageSelection,
   resolveVideoSelection,
@@ -50,6 +52,9 @@ function getOptionValue(option) {
 }
 
 function inferStoryboardVideoReferenceMode(mode, lastFrame) {
+  if (mode === 'video-ref') {
+    return 'video_ref';
+  }
   if (mode === 'first-last') {
     return lastFrame ? 'video_ref' : 'first_frame';
   }
@@ -149,6 +154,59 @@ function getStoryboardVideoModeOptions(capabilities = {}) {
   const imageSlots = Number(capabilities.maxReferenceImages || 0);
   const videoSlots = Number(capabilities.maxReferenceVideos || 0);
   const audioSlots = Number(capabilities.maxReferenceAudios || 0);
+  const labels = capabilities.referenceModeLabels || {};
+  const labelFor = (mode, fallback) => labels[mode] || fallback;
+
+  if (capabilities.isKlingUnifiedModel) {
+    const options = [];
+    if (capabilities.supportsKlingTextMode) {
+      options.push({ key: 'all', label: labelFor('full', '文生视频') });
+    }
+    if (capabilities.supportsKlingImageMode) {
+      options.push({ key: 'first-last', label: labelFor('first_frame', '首帧参考') });
+    }
+    if (capabilities.supportsKlingMultiImageMode) {
+      options.push({ key: 'multi', label: '多图参考' });
+    }
+    return {
+      options,
+      supportsImageInputs: true,
+      supportsVideoInputs: false,
+      supportsAudioInputs: false,
+      supportsLastFrame: false,
+    };
+  }
+
+  if (capabilities.isKlingOmniModel) {
+    return {
+      options: [{ key: 'video-ref', label: labelFor('video_ref', '参考视频驱动') }],
+      supportsImageInputs: false,
+      supportsVideoInputs: true,
+      supportsAudioInputs: false,
+      supportsLastFrame: false,
+    };
+  }
+
+  if (capabilities.isKlingImageModel) {
+    return {
+      options: [{ key: 'first-last', label: labelFor('first_frame', '首帧参考') }],
+      supportsImageInputs: true,
+      supportsVideoInputs: false,
+      supportsAudioInputs: false,
+      supportsLastFrame: false,
+    };
+  }
+
+  if (capabilities.isKlingMultiImageModel) {
+    return {
+      options: [{ key: 'multi', label: labelFor('full', '多图参考') }],
+      supportsImageInputs: true,
+      supportsVideoInputs: false,
+      supportsAudioInputs: false,
+      supportsLastFrame: false,
+    };
+  }
+
   const supportsFull = referenceModes.includes('full');
   const supportsFirstLast = imageSlots > 0 && (referenceModes.includes('first_frame') || referenceModes.includes('video_ref') || referenceModes.includes('last_frame') || supportsFull);
   const supportsMulti = supportsFull && imageSlots > 0;
@@ -169,6 +227,7 @@ function getStoryboardVideoModeOptions(capabilities = {}) {
     supportsImageInputs: imageSlots > 0,
     supportsVideoInputs: Boolean(capabilities.supportsReferenceVideo) && videoSlots > 0,
     supportsAudioInputs: Boolean(capabilities.supportsReferenceAudio) && audioSlots > 0,
+    supportsLastFrame: supportsFirstLast,
   };
 }
 
@@ -551,10 +610,11 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
   const [model, setModel] = useState('');
   const [modelOptions, setModelOptions] = useState([]);
   const [resolution, setResolution] = useState('');
+  const [count, setCount] = useState('1');
   useEffect(() => {
     apiGetModels('image').then((list) => {
       setModelOptions(list);
-      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : ''));
+      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : getOptionValue(list[0]) || ''));
     });
   }, []);
   const currentImageModel = useMemo(
@@ -565,11 +625,18 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
     () => resolveImageSelection(currentImageModel, {
       ratio: '',
       resolution,
-      count: '1',
+      count,
       referenceCount: 0,
     }),
-    [currentImageModel, resolution],
+    [count, currentImageModel, resolution],
   );
+
+  useEffect(() => {
+    const nextCount = imageSelection.nextCount || imageSelection.allowedCounts[0] || '1';
+    if (nextCount !== count) {
+      setCount(nextCount);
+    }
+  }, [count, imageSelection.allowedCounts, imageSelection.nextCount]);
 
   function handleModelChange(nextModel) {
     if (nextModel === model) return;
@@ -581,24 +648,25 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
     const resolved = resolveImageSelection(nextModelOption, {
       ratio: '',
       resolution,
-      count: '1',
+      count,
       referenceCount: 0,
     });
     if (resolved.changed) {
       const confirmed = window.confirm(
         buildImageCapabilityCorrectionMessage(
           getOptionLabel(nextModelOption),
-          { ratio: '', resolution, count: '1' },
+          { ratio: '', resolution, count },
           resolved,
           resolved.reasons,
         ),
       );
       if (!confirmed) return;
       setResolution(resolved.nextResolution || '');
+      setCount(resolved.nextCount || count);
     }
     setModel(nextModel);
   }
-  const canConfirm = Boolean(model && resolution);
+  const canConfirm = Boolean(model && resolution && count && imageSelection.allowedCounts.length);
   return (
     <ModalOverlay onClose={onClose}>
       <div style={{
@@ -619,11 +687,12 @@ function BatchImageModal({ shotCount, onClose, onConfirm }) {
           </div>
           <ModalSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
           <ModalSelect label="分辨率" value={resolution} options={imageSelection.allowedResolutions} onChange={setResolution} />
+          <ModalSelect label="每个分镜生成数量" value={count} options={imageSelection.allowedCounts} onChange={setCount} />
         </div>
         {/* 底部 */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '16px', padding: '16px 24px' }}>
           <ModalGhostBtn onClick={onClose}>取消</ModalGhostBtn>
-          <ModalPrimaryBtn disabled={!canConfirm} onClick={() => { onConfirm({ model, resolution }); onClose(); }}>开始生成</ModalPrimaryBtn>
+          <ModalPrimaryBtn disabled={!canConfirm} onClick={() => { onConfirm({ model, resolution, count: Number(count) }); onClose(); }}>开始生成</ModalPrimaryBtn>
         </div>
       </div>
     </ModalOverlay>
@@ -640,7 +709,7 @@ function BatchVideoModal({ shotCount, onClose, onConfirm }) {
   useEffect(() => {
     apiGetModels('video').then((list) => {
       setModelOptions(list);
-      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : ''));
+      setModel((prev) => (list.some((item) => getOptionValue(item) === prev) ? prev : getOptionValue(list[0]) || ''));
     });
   }, []);
   const canConfirm = Boolean(model && quality);
@@ -1762,6 +1831,7 @@ function GenerateImagePanel({
 }) {
   const [model, setModel] = useState('');
   const [resolution, setResolution] = useState('');
+  const [count, setCount] = useState('1');
   const [prompt, setPrompt] = useState(shot?.description || '');
   const [refImages, setRefImages] = useState([]);
   const [refImgPickerOpen, setRefImgPickerOpen] = useState(false);
@@ -1772,8 +1842,12 @@ function GenerateImagePanel({
   const refFileRef = useRef(null);
 
   useEffect(() => {
+    if (!modelOptions.length) {
+      if (model) setModel('');
+      return;
+    }
     if (!modelOptions.some((item) => getOptionValue(item) === model)) {
-      setModel('');
+      setModel(getOptionValue(modelOptions[0]) || '');
     }
   }, [model, modelOptions]);
   const currentImageModel = useMemo(
@@ -1784,23 +1858,30 @@ function GenerateImagePanel({
     () => resolveImageSelection(currentImageModel, {
       ratio: '',
       resolution,
-      count: '1',
+      count,
       referenceCount: refImages.length,
     }),
-    [currentImageModel, resolution, refImages.length],
+    [count, currentImageModel, resolution, refImages.length],
   );
   const imageCapabilitySummary = useMemo(
-    () => getImageCapabilitySummary(currentImageModel, refImages.length, '1'),
-    [currentImageModel, refImages.length],
+    () => getImageCapabilitySummary(currentImageModel, refImages.length, count),
+    [count, currentImageModel, refImages.length],
   );
   const maxAllowedReferenceImages = useMemo(() => {
     const capabilities = getImageModelCapabilities(currentImageModel);
     if (!capabilities.supportsReferenceImages) return 0;
     const maxByTotal = capabilities.maxTotalImages === null
       ? capabilities.maxReferenceImages
-      : Math.max(0, capabilities.maxTotalImages - 1);
+      : Math.max(0, capabilities.maxTotalImages - Number(count || 1));
     return Math.max(0, Math.min(capabilities.maxReferenceImages, maxByTotal));
-  }, [currentImageModel]);
+  }, [count, currentImageModel]);
+
+  useEffect(() => {
+    const nextCount = imageSelection.nextCount || imageSelection.allowedCounts[0] || '1';
+    if (nextCount !== count) {
+      setCount(nextCount);
+    }
+  }, [count, imageSelection.allowedCounts, imageSelection.nextCount]);
 
   function handleRefFileChange(e) {
     const files = Array.from(e.target.files);
@@ -1848,34 +1929,56 @@ function GenerateImagePanel({
     const resolved = resolveImageSelection(nextModelOption, {
       ratio: '',
       resolution,
-      count: '1',
+      count,
       referenceCount: refImages.length,
     });
     if (resolved.changed) {
       const confirmed = window.confirm(
         buildImageCapabilityCorrectionMessage(
           getOptionLabel(nextModelOption),
-          { ratio: '', resolution, count: '1' },
+          { ratio: '', resolution, count },
           resolved,
           resolved.reasons,
         ),
       );
       if (!confirmed) return;
       setResolution(resolved.nextResolution || '');
+      setCount(resolved.nextCount || count);
     }
     setModel(nextModel);
   }
 
   async function handleGenerate() {
-    if (loading || !model) return;
+    if (loading || !model || !imageSelection.allowedCounts.length) return;
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
     onSetGeneratedImages((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
-    const result = await onGenerate?.({ model, resolution, prompt, refImages });
-    onSetGeneratedImages((prev) =>
-      prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null } : item)
-    );
-    setLoading(false);
+    try {
+      const result = await onGenerate?.({
+        model,
+        resolution: imageSelection.nextResolution || resolution,
+        count: Number(imageSelection.nextCount || count || 1),
+        prompt,
+        refImages,
+      });
+      const generatedUrls = Array.isArray(result?.urls) && result.urls.length
+        ? result.urls
+        : result?.url
+          ? [result.url]
+          : [];
+      onSetGeneratedImages((prev) => [
+        ...generatedUrls.map((url, index) => ({
+          id: `${placeholder}-${index}`,
+          url,
+          settled: index === 0,
+        })),
+        ...prev.filter((item) => item.id !== placeholder && !generatedUrls.includes(item.url)),
+      ]);
+    } catch (_error) {
+      onSetGeneratedImages((prev) => prev.filter((item) => item.id !== placeholder));
+    } finally {
+      setLoading(false);
+    }
   }
 
   const canGenerateImage = Boolean(model) && !loading;
@@ -1921,6 +2024,7 @@ function GenerateImagePanel({
 
             <PanelPromptInput value={prompt} onChange={setPrompt} chars={chars} scenes={scenes} props={props} />
             <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
+            <PanelSelect label="生成数量" value={count} options={imageSelection.allowedCounts} onChange={setCount} />
 
             {/* 参考图 — 多张 */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: 'stretch' }}>
@@ -1968,11 +2072,15 @@ function GenerateImagePanel({
               {...assetPickerProps}
             />
 
-            {imageCapabilitySummary.text ? (
-              <div style={{ color: '#FFFFFF66', fontSize: '12px', lineHeight: '18px', fontFamily: FONT }}>
-                {imageCapabilitySummary.text}
+            {imageCapabilitySummary.lines?.length ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ color: '#FFFFFF52', fontSize: '11px', lineHeight: '16px', fontFamily: FONT }}>
+                  模型说明
+                </span>
+                <CapabilityInfoButton content={imageCapabilitySummary.lines} />
               </div>
             ) : null}
+
 
             <PanelSelect label="分辨率" value={resolution} options={imageSelection.allowedResolutions} onChange={setResolution} />
 
@@ -2122,6 +2230,10 @@ function GenerateVideoPanel({
     }),
     [currentVideoModel, prompt, availableMentionAssets],
   );
+  const videoCapabilitySummary = useMemo(
+    () => getVideoCapabilitySummary(currentVideoModel),
+    [currentVideoModel],
+  );
   useEffect(() => {
     if (!storyboardVideoModeConfig.options.length) return;
     if (!storyboardVideoModeConfig.options.some((item) => item.key === mode)) {
@@ -2235,7 +2347,7 @@ function GenerateVideoPanel({
     }
     setLoading(true);
     const placeholder = `pending-${Date.now()}`;
-    setGeneratedVideos((prev) => [{ url: null, settled: false, id: placeholder }, ...prev]);
+    setGeneratedVideos((prev) => [{ url: null, settled: false, id: placeholder, assetId: undefined, name: '' }, ...prev]);
     const result = await onGenerate?.({
       mode,
       model,
@@ -2259,7 +2371,12 @@ function GenerateVideoPanel({
       mentionedSubjects: [],
     });
     setGeneratedVideos((prev) =>
-      prev.map((item) => item.id === placeholder ? { ...item, url: result?.url ?? null } : item)
+      prev.map((item) => item.id === placeholder ? {
+        ...item,
+        url: result?.url ?? null,
+        assetId: result?.assetId || item.assetId,
+        name: result?.name || item.name,
+      } : item)
     );
     setLoading(false);
   }
@@ -2387,6 +2504,14 @@ function GenerateVideoPanel({
             </div>
 
             <PanelSelect label="选择模型" value={model} options={modelOptions} onChange={handleModelChange} />
+            {videoCapabilitySummary.lines?.length ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ color: '#FFFFFF52', fontSize: '11px', lineHeight: '16px', fontFamily: FONT }}>
+                  模型说明
+                </span>
+                <CapabilityInfoButton content={videoCapabilitySummary.lines} />
+              </div>
+            ) : null}
 
             {/* 全能参考字段 */}
             {mode === 'all' && (
@@ -2411,11 +2536,23 @@ function GenerateVideoPanel({
               </>
             )}
 
+            {/* 参考视频驱动字段 */}
+            {mode === 'video-ref' && (
+              <PanelUploadSlot
+                label="参考视频"
+                accept="video/*"
+                media={refVideo}
+                onUpload={setRefVideo}
+                onRemove={() => setRefVideo(null)}
+                assetPickerProps={assetPickerProps}
+              />
+            )}
+
             {/* 首尾帧字段 */}
             {mode === 'first-last' && (
               <>
                 <FrameUploadSlot
-                  label="首帧图"
+                  label={storyboardVideoModeConfig.supportsLastFrame ? '首帧图' : '参考图'}
                   media={refFirstFrame}
                   onUpload={setRefFirstFrame}
                   onRemove={() => setRefFirstFrame(null)}
@@ -2424,16 +2561,18 @@ function GenerateVideoPanel({
                   shortcutImage={shot?.storyboardImage ?? null}
                   shortcutTooltip="当前分镜尚未生成分镜图"
                 />
-                <FrameUploadSlot
-                  label="尾帧图（可选）"
-                  media={refLastFrame}
-                  onUpload={setRefLastFrame}
-                  onRemove={() => setRefLastFrame(null)}
-                  assetPickerProps={assetPickerProps}
-                  shortcutLabel="使用下一分镜图"
-                  shortcutImage={nextShot?.storyboardImage ?? null}
-                  shortcutTooltip="下一分镜尚未生成分镜图"
-                />
+                {storyboardVideoModeConfig.supportsLastFrame ? (
+                  <FrameUploadSlot
+                    label="尾帧图（可选）"
+                    media={refLastFrame}
+                    onUpload={setRefLastFrame}
+                    onRemove={() => setRefLastFrame(null)}
+                    assetPickerProps={assetPickerProps}
+                    shortcutLabel="使用下一分镜图"
+                    shortcutImage={nextShot?.storyboardImage ?? null}
+                    shortcutTooltip="下一分镜尚未生成分镜图"
+                  />
+                ) : null}
               </>
             )}
 
@@ -2508,7 +2647,7 @@ function GenerateVideoPanel({
               onUpload={(file) => {
                 const picked = file instanceof File
                   ? { id: URL.createObjectURL(file), url: URL.createObjectURL(file), settled: false }
-                  : { id: file.id || file.url, url: file.url, name: file.name, settled: false };
+                  : { id: file.id || file.url, assetId: file.assetId || file.id || undefined, url: file.url, name: file.name, settled: false };
                 setGeneratedVideos((prev) => [picked, ...prev]);
               }}
             />
@@ -2526,6 +2665,7 @@ function GenerateVideoPanel({
                 }}
                 onView={(url) => setViewerShot({
                   videoUrl: url,
+                  assetId: vid.assetId || undefined,
                   filename: vid.name,
                   label: `镜头 ${String(shot?.number ?? 1).padStart(2, '0')}`,
                   prompt,
@@ -4302,6 +4442,7 @@ function MediaCol({ media, onUpload, accept, isVideo, label, onAIGenerate, shotM
                   id: shotMeta?.id,
                   projectId: shotMeta?.projectId,
                   videoUrl: media.url,
+                  assetId: media.assetId,
                   filename: media.name,
                   label: shotMeta?.label,
                   prompt: shotMeta?.prompt,
@@ -4997,11 +5138,28 @@ export default function StoryboardPage({
     try {
       for (const shot of shots) {
         const updatedShot = await apiGenerateImage(projectId, shot.id, {
+          count: params.count,
           model: params.model,
           resolution: params.resolution,
           prompt: shot.description,
         });
         setShots((prev) => replaceShotInList(prev, updatedShot));
+        const generatedUrls = Array.isArray(updatedShot?.genParams?.generated_images)
+          ? updatedShot.genParams.generated_images.map((item) => item?.url).filter(Boolean)
+          : [updatedShot?.storyboardImage?.url].filter(Boolean);
+        if (generatedUrls.length) {
+          setGenImageHistoryMap((prev) => ({
+            ...prev,
+            [shot.id]: [
+              ...generatedUrls.map((url, index) => ({
+                id: `${shot.id}-${index}-${url}`,
+                url,
+                settled: index === 0,
+              })),
+              ...(prev[shot.id] ?? []).filter((item) => !generatedUrls.includes(item.url)),
+            ],
+          }));
+        }
       }
       showToast('分镜图生成完成');
     } catch (error) {
@@ -5375,23 +5533,29 @@ export default function StoryboardPage({
           const updatedShot = await apiGenerateImage(projectId, latestShot.id, params);
           setShots((prev) => replaceShotInList(prev, updatedShot));
           setImagePanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: updatedShot } : prev));
+          const generatedUrls = Array.isArray(updatedShot?.genParams?.generated_images)
+            ? updatedShot.genParams.generated_images.map((item) => item?.url).filter(Boolean)
+            : [updatedShot?.storyboardImage?.url].filter(Boolean);
           setGenImageHistoryMap((prev) => {
             const shotId = shot.id;
             const current = prev[shotId] ?? [];
             return {
               ...prev,
               [shotId]: [
-                {
-                  id: updatedShot.storyboardImage?.id || updatedShot.id,
-                  url: updatedShot.storyboardImage?.url || null,
-                  settled: true,
-                },
-                ...current.filter((item) => item.url !== updatedShot.storyboardImage?.url),
+                ...generatedUrls.map((url, index) => ({
+                  id: `${shotId}-${index}-${url}`,
+                  url,
+                  settled: index === 0,
+                })),
+                ...current.filter((item) => !generatedUrls.includes(item.url)),
               ],
             };
           });
           showToast('分镜图生成完成');
-          return { url: updatedShot.storyboardImage?.url || null };
+          return {
+            url: generatedUrls[0] || null,
+            urls: generatedUrls,
+          };
         }}
       />
     )}
@@ -5422,7 +5586,11 @@ export default function StoryboardPage({
           setVideoPanel((prev) => (prev?.shot?.id === shot.id ? { ...prev, shot: updatedShot } : prev));
           showToast('分镜视频生成完成');
           onVideoGenerated?.(activeEpisodeIndex);
-          return { url: updatedShot.storyboardVideo?.url || null };
+          return {
+            url: updatedShot.storyboardVideo?.url || null,
+            assetId: updatedShot.storyboardVideo?.assetId || undefined,
+            name: updatedShot.storyboardVideo?.name || '',
+          };
         }}
       />
     )}

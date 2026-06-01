@@ -13,6 +13,11 @@ import {
   apiGenerateEpisodeScriptStream,
   getNextEpisodeNumber,
 } from '../api/episode';
+import {
+  apiFinalizeProjectScript,
+  apiPreviewProjectScriptSplit,
+  apiUpdateProjectScript,
+} from '../api/projectScript';
 import { apiExtractSubjects, apiGetModels } from '../api/subject';
 
 const FONT = "'AlibabaPuHuiTi_2_55_Regular','Alibaba_PuHuiTi_2.0',system-ui,sans-serif";
@@ -1393,6 +1398,7 @@ function ScriptPanel({
   onGoToSubject,
   onExtractSubject,
   extractingSubjects,
+  savingScript,
   onStreamingDone,
   onActiveIndexChange,
   streamingIndex,
@@ -1454,13 +1460,15 @@ function ScriptPanel({
         >
           {isEditing ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <SecondaryBtn onClick={onSave}>
+              <SecondaryBtn onClick={onSave} disabled={savingScript}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                   <path d="M13 4.5L6 11.5L3 8.5" stroke="#FFFFFF" strokeWidth="1.33" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFFCC' }}>定稿</span>
+                <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFFCC' }}>
+                  {savingScript ? '处理中...' : '定稿'}
+                </span>
               </SecondaryBtn>
-              <SecondaryBtn onClick={onCancelEdit}>
+              <SecondaryBtn onClick={onCancelEdit} disabled={savingScript}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
                   <path d="M4.667 4.667L11.333 11.333" stroke="#FFFFFF" strokeWidth="1.33" strokeLinecap="round" strokeLinejoin="round" />
                   <path d="M4.667 11.333L11.333 4.667" stroke="#FFFFFF" strokeWidth="1.33" strokeLinecap="round" strokeLinejoin="round" />
@@ -1478,7 +1486,7 @@ function ScriptPanel({
           )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <PrimaryBtn onClick={onExtractSubject} disabled={!scriptContent || extractingSubjects}>
+            <PrimaryBtn onClick={onExtractSubject} disabled={!scriptContent || extractingSubjects || savingScript}>
               <span style={{ fontFamily: FONT_MEDIUM, fontSize: '14px', lineHeight: '18px', color: '#090909', whiteSpace: 'nowrap' }}>
                 {extractingSubjects ? '提取中...' : '开始提取主体'}
               </span>
@@ -1490,6 +1498,120 @@ function ScriptPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function SplitPreviewDialog({
+  open,
+  items,
+  splitSource,
+  finalizing,
+  onCancel,
+  onConfirm,
+}) {
+  if (!open) return null;
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 90,
+        background: 'rgba(0, 0, 0, 0.62)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px',
+      }}
+    >
+      <div
+        style={{
+          width: 'min(960px, 100%)',
+          maxHeight: 'min(760px, calc(100vh - 48px))',
+          borderRadius: '16px',
+          border: '1px solid #FFFFFF14',
+          background: '#161616',
+          boxShadow: '0 16px 48px rgba(0, 0, 0, 0.45)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', padding: '20px 20px 16px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+            <div style={{ fontFamily: FONT_MEDIUM, fontSize: '18px', lineHeight: '24px', color: '#FFFFFF' }}>
+              分集拆分预览
+            </div>
+            <div style={{ fontFamily: FONT, fontSize: '13px', lineHeight: '18px', color: '#FFFFFF99' }}>
+              本次识别方式：{splitSource === 'rule' ? '规则识别' : 'AI 拆分'}，确认后将覆盖现有正式分集并自动提取主体。
+            </div>
+          </div>
+          <SecondaryBtn onClick={onCancel} disabled={finalizing}>
+            <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFFCC' }}>关闭</span>
+          </SecondaryBtn>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px', padding: '0 20px 20px', overflowY: 'auto' }}>
+          {items.map((item) => (
+            <div
+              key={`${item.episodeNumber}-${item.title}`}
+              style={{
+                borderRadius: '12px',
+                border: '1px solid #FFFFFF14',
+                background: '#1A1A1A',
+                padding: '14px 14px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                minHeight: '220px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div style={{ fontFamily: FONT_MEDIUM, fontSize: '15px', lineHeight: '20px', color: '#FFFFFF' }}>
+                  {item.title}
+                </div>
+                {item.summary ? (
+                  <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '18px', color: '#2DC3E1' }}>
+                    {item.summary}
+                  </div>
+                ) : null}
+              </div>
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  fontFamily: FONT,
+                  fontSize: '13px',
+                  lineHeight: '20px',
+                  color: '#FFFFFFB2',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {item.content}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '0 20px 20px' }}>
+          <div style={{ fontFamily: FONT, fontSize: '12px', lineHeight: '18px', color: '#FFFFFF80' }}>
+            共识别 {items.length} 集。确认后会覆盖左侧分集列表。
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <SecondaryBtn onClick={onCancel} disabled={finalizing}>
+              <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFFCC' }}>暂不覆盖</span>
+            </SecondaryBtn>
+            <PrimaryBtn onClick={onConfirm} disabled={finalizing}>
+              <span style={{ fontFamily: FONT_MEDIUM, fontSize: '14px', lineHeight: '18px', color: '#090909', whiteSpace: 'nowrap' }}>
+                {finalizing ? '覆盖中...' : '确认覆盖并提取主体'}
+              </span>
+            </PrimaryBtn>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1531,9 +1653,15 @@ export default function ScriptPage({
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [deletingEpisodeId, setDeletingEpisodeId] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
   const [extractingSubjects, setExtractingSubjects] = useState(false);
   const [chatModelOptions, setChatModelOptions] = useState([]);
   const [selectedChatModel, setSelectedChatModel] = useState('');
+  const [splitPreviewOpen, setSplitPreviewOpen] = useState(false);
+  const [splitPreviewItems, setSplitPreviewItems] = useState([]);
+  const [splitPreviewSource, setSplitPreviewSource] = useState('rule');
+  const [splitPreviewLoading, setSplitPreviewLoading] = useState(false);
+  const [finalizingScript, setFinalizingScript] = useState(false);
 
   const renderedContentRef = useRef(null);
   const editorContentRef = useRef(null);
@@ -1607,6 +1735,7 @@ export default function ScriptPage({
 
     setLoadingEpisodes(true);
     setErrorMessage('');
+    setStatusMessage('');
 
     try {
       const list = await apiGetEpisodes(projectId);
@@ -1670,11 +1799,33 @@ export default function ScriptPage({
     streamAbortRef.current?.abort();
   }, []);
 
+  const applyEpisodeList = useCallback((nextEpisodes, targetEpisodeNumber = null) => {
+    const safeEpisodes = Array.isArray(nextEpisodes) ? nextEpisodes : [];
+    updateEpisodes(safeEpisodes);
+
+    const targetEpisode = targetEpisodeNumber
+      ? safeEpisodes.find((episode) => episode.episodeNumber === targetEpisodeNumber)
+      : safeEpisodes[0] || null;
+
+    setSelectedEpisodeId(targetEpisode?.id || null);
+    setDraftContent(targetEpisode?.content || '');
+    setStreamingIndex(targetEpisode?.content?.length || 0);
+    setHasStarted(Boolean(targetEpisode));
+    setPhase(targetEpisode ? 'view' : 'initial');
+  }, [
+    setHasStarted,
+    setPhase,
+    setSelectedEpisodeId,
+    setStreamingIndex,
+    updateEpisodes,
+  ]);
+
   const handleSend = useCallback(async (text, files, model) => {
     const prompt = text.trim();
     if (!projectId || (!prompt && files.length === 0)) return;
 
     setErrorMessage('');
+    setStatusMessage('');
     setHasStarted(true);
     setDraftContent('');
 
@@ -1800,6 +1951,7 @@ export default function ScriptPage({
     if (!selectedEpisode) return;
     setDraftContent(selectedEpisode.content || '');
     setErrorMessage('');
+    setStatusMessage('');
     setPhase('edit');
   }, [selectedEpisode, setPhase]);
 
@@ -1808,28 +1960,93 @@ export default function ScriptPage({
 
     try {
       setErrorMessage('');
+      setStatusMessage('');
+      setSplitPreviewLoading(true);
+
       const updatedEpisode = await apiUpdateEpisode(projectId, selectedEpisode.id, {
         content: draftContent,
         status: 'scripted',
       });
       updateEpisodes((previousEpisodes) => upsertEpisode(previousEpisodes, updatedEpisode));
       setDraftContent(updatedEpisode.content);
+      setSelectedEpisodeId(updatedEpisode.id);
       setPhase('view');
+
+      await apiUpdateProjectScript(projectId, {
+        content: draftContent,
+      });
+
+      const preview = await apiPreviewProjectScriptSplit(projectId, {
+        splitMode: 'rule_first',
+      });
+      if (!preview.items.length) {
+        throw new Error('未识别到可用的分集拆分结果');
+      }
+      setSplitPreviewItems(preview.items);
+      setSplitPreviewSource(preview.splitSource);
+      setSplitPreviewOpen(true);
+      setStatusMessage(`整稿已保存，已生成 ${preview.items.length} 集拆分预览，请确认是否覆盖正式分集。`);
     } catch (error) {
       console.error('保存剧本失败', error);
       setErrorMessage(error.message || '保存剧本失败');
+      setStatusMessage('');
+    } finally {
+      setSplitPreviewLoading(false);
     }
-  }, [draftContent, projectId, selectedEpisode, setPhase, updateEpisodes]);
+  }, [draftContent, projectId, selectedEpisode, setPhase, setSelectedEpisodeId, updateEpisodes]);
 
   const handleCancelEdit = useCallback(() => {
     setDraftContent(selectedEpisode?.content || '');
+    setStatusMessage('');
     setPhase(selectedEpisode ? 'view' : 'initial');
   }, [selectedEpisode, setPhase]);
+
+  const handleCancelSplitPreview = useCallback(() => {
+    if (finalizingScript) return;
+    setSplitPreviewOpen(false);
+    setStatusMessage('整稿已保存，已取消覆盖正式分集。');
+  }, [finalizingScript]);
+
+  const handleConfirmSplitPreview = useCallback(async () => {
+    if (!projectId) return;
+
+    setFinalizingScript(true);
+    setErrorMessage('');
+    setStatusMessage('');
+
+    try {
+      const finalized = await apiFinalizeProjectScript(projectId, {
+        splitMode: 'rule_first',
+        autoExtractSubjects: true,
+      });
+      const nextEpisodes = await apiGetEpisodes(projectId);
+      applyEpisodeList(nextEpisodes, finalized.selectedEpisodeNumber);
+      setSplitPreviewOpen(false);
+      setSplitPreviewItems([]);
+      setSplitPreviewSource(finalized.splitSource);
+
+      if (finalized.failedEpisodeNumbers.length > 0) {
+        setStatusMessage(
+          `分集已覆盖并完成部分主体提取，失败集数：${finalized.failedEpisodeNumbers.map((item) => `第${item}集`).join('、')}。`,
+        );
+      } else {
+        setStatusMessage(
+          `已覆盖为 ${finalized.createdCount} 个正式分集，并完成 ${finalized.extractedEpisodeCount} 集主体提取。`,
+        );
+      }
+    } catch (error) {
+      console.error('应用分集拆分失败', error);
+      setErrorMessage(error.message || '应用分集拆分失败');
+    } finally {
+      setFinalizingScript(false);
+    }
+  }, [applyEpisodeList, projectId]);
 
   const handleExtractSubject = useCallback(async () => {
     if (!projectId || !selectedEpisode?.id || !scriptContent.trim()) return;
 
     setErrorMessage('');
+    setStatusMessage('');
     setExtractingSubjects(true);
 
     try {
@@ -1881,6 +2098,7 @@ export default function ScriptPage({
     setDraftContent(nextEpisode.content || '');
     setStreamingIndex(0);
     setErrorMessage('');
+    setStatusMessage('');
 
     if (phase === 'edit') {
       setPhase('view');
@@ -1898,6 +2116,7 @@ export default function ScriptPage({
     if (!confirmed) return;
 
     setErrorMessage('');
+    setStatusMessage('');
     setDeletingEpisodeId(episodeId);
 
     try {
@@ -1987,6 +2206,7 @@ export default function ScriptPage({
                   onGoToSubject={onGoToSubject}
                   onExtractSubject={handleExtractSubject}
                   extractingSubjects={extractingSubjects}
+                  savingScript={splitPreviewLoading || finalizingScript}
                   onStreamingDone={() => {}}
                   onActiveIndexChange={() => {}}
                   streamingIndex={streamingIndex}
@@ -2001,6 +2221,10 @@ export default function ScriptPage({
               {errorMessage ? (
                 <div style={{ alignSelf: 'center', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#FF8F8F' }}>
                   {errorMessage}
+                </div>
+              ) : statusMessage ? (
+                <div style={{ alignSelf: 'center', fontFamily: FONT, fontSize: '12px', lineHeight: '16px', color: '#8FDFFF' }}>
+                  {statusMessage}
                 </div>
               ) : null}
               <div style={{ display: 'flex', justifyContent: 'center', alignSelf: 'stretch' }}>
@@ -2018,6 +2242,14 @@ export default function ScriptPage({
           </div>
         </div>
       )}
+      <SplitPreviewDialog
+        open={splitPreviewOpen}
+        items={splitPreviewItems}
+        splitSource={splitPreviewSource}
+        finalizing={finalizingScript}
+        onCancel={handleCancelSplitPreview}
+        onConfirm={handleConfirmSplitPreview}
+      />
     </div>
   );
 }

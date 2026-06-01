@@ -10,6 +10,9 @@ from app.models.provider import ApiProvider
 
 ONECLICK_PROVIDER_NAME = "OneLinkAI"
 ONECLICK_BASE_URL = "https://api.onelinkai.cloud"
+ONECLICK_LEGACY_COMPAT_MODEL_IDS = {
+    "tts-1",
+}
 ONECLICK_PRESET_MODELS = [
     {"name": "GPT-4o", "model_id": "gpt-4o", "category": "chat", "description": "剧本生成 / 主体提取 / 分镜拆分", "is_default": True},
     {"name": "DeepSeek-V4-Pro", "model_id": "deepseek-v4-pro", "category": "chat", "description": "文本生成 / 长内容推理", "is_default": False},
@@ -18,12 +21,20 @@ ONECLICK_PRESET_MODELS = [
     {"name": "豆包·Seedream 4.0", "model_id": "doubao-seedream-4.0", "category": "image", "description": "文生图 / 基础版", "is_default": False},
     {"name": "GPT-Image 2", "model_id": "gpt-image-2", "category": "image", "description": "文生图 / 返回 b64_json / 兼容 OpenAI 图像接口", "is_default": False},
     {"name": "Gemini 3.1 Flash Image", "model_id": "gemini-3.1-flash-image-preview", "category": "image", "description": "文生图 / Gemini generateContent / 支持混合文本与图片输出", "is_default": False},
+    {"name": "Kling V3 图像生成", "model_id": "image-kling-v3", "category": "image", "description": "图像生成 / 文生图、多图参考生图共用同一真实模型名 / 当前页面按能力收敛输入", "is_default": False},
+    {"name": "Kling V3 图像 Omni", "model_id": "image-kling-v3-omni", "category": "image", "description": "图像生成 / 对接 OneLinkAI Kling 图像 Omni 接口 / 单图参考改写", "is_default": False},
+    {"name": "即梦图片 Vidu Q2", "model_id": "image-vidu-q2", "category": "image", "description": "图片生成 / 参考图生图 / 对接 OneLinkAI Vidu reference2image", "is_default": False},
     {"name": "豆包·Seedance 2.0", "model_id": "doubao-seedance-2.0", "category": "video", "description": "视频生成 / Seedance 2.0 系列 / 支持图片、视频、音频参考 / 4-15 秒", "is_default": False},
     {"name": "豆包·Seedance 2.0 Fast", "model_id": "doubao-seedance-2.0-fast-v1", "category": "video", "description": "视频生成 / Seedance 2.0 Fast / 更快更省 / 支持图片、视频、音频参考 / 4-15 秒", "is_default": False},
-    {"name": "Kling V3", "model_id": "video-kling-v3", "category": "video", "description": "视频生成 / 文生视频 / 官方默认 5 秒 / 支持 3-15 秒 / 异步任务", "is_default": False},
-    {"name": "Kling V3 Omni", "model_id": "video-kling-v3-omni", "category": "video", "description": "视频生成 / 参考视频驱动 / 官方默认 5 秒 / 参考视频场景 3-10 秒", "is_default": False},
-    {"name": "即梦视频 Vidu Q3", "model_id": "video-viduq3-pro", "category": "video", "description": "视频生成 / 图生与首尾帧 / 官方默认 5 秒 / Q3 支持 1-16 秒", "is_default": True},
-    {"name": "TTS-1", "model_id": "tts-1", "category": "voice", "description": "配音合成", "is_default": True},
+    {"name": "Kling V3 视频生成", "model_id": "video-kling-v3", "category": "video", "description": "视频生成 / 文生、图生、多图参考共用同一真实模型名 / 当前页面按能力收敛输入", "is_default": False},
+    {"name": "Kling V3 视频 Omni", "model_id": "video-kling-v3-omni", "category": "video", "description": "视频生成 / 对接 OneLinkAI Kling 视频 Omni 接口 / 参考视频驱动", "is_default": False},
+    {"name": "即梦视频 Vidu Q3 Pro", "model_id": "video-viduq3-pro", "category": "video", "description": "视频生成 / 文生、图生、首尾帧 / Q3 主力模型 / 1-16 秒", "is_default": True},
+    {"name": "即梦视频 Vidu Q2 Turbo", "model_id": "vidu-q2-turbo", "category": "video", "description": "视频生成 / 智能多帧 / Q2 Turbo", "is_default": False},
+    {"name": "即梦视频 Vidu Q2", "model_id": "video-vidu-q2", "category": "video", "description": "视频生成 / 智能多帧 / Q2 基础版", "is_default": False},
+    {"name": "HappyHorse 文生视频", "model_id": "happyhorse-1.0-t2v", "category": "video", "description": "视频生成 / HappyHorse 文生视频 / 3-15 秒", "is_default": False},
+    {"name": "HappyHorse 图生视频", "model_id": "happyhorse-1.0-i2v", "category": "video", "description": "视频生成 / HappyHorse 首帧图生视频 / 3-15 秒", "is_default": False},
+    {"name": "HappyHorse 参考生视频", "model_id": "happyhorse-1.0-r2v", "category": "video", "description": "视频生成 / HappyHorse 多图参考生视频 / 3-15 秒", "is_default": False},
+    {"name": "HappyHorse 视频编辑", "model_id": "happyhorse-1.0-video-edit", "category": "video", "description": "视频生成 / HappyHorse 视频编辑 / 输入视频 + 可选参考图", "is_default": False},
 ]
 
 
@@ -42,12 +53,7 @@ async def sync_onelink_preset_models(
     provider: ApiProvider,
 ) -> list[ModelConfig]:
     synced_models: list[ModelConfig] = []
-    unsupported_model_ids = {
-        "vidu-q2-turbo",
-        "viduq2-turbo",
-        "viduq2",
-        "happyhorse-1.0-t2v",
-    }
+    unsupported_model_ids: set[str] = set()
 
     for preset in ONECLICK_PRESET_MODELS:
         stmt = (
@@ -117,10 +123,43 @@ async def sync_onelink_preset_models(
     for unsupported_model in unsupported_result.scalars().all():
         unsupported_model.is_enabled = False
         unsupported_model.is_default = False
-        if unsupported_model.model_id == "happyhorse-1.0-t2v":
-            unsupported_model.description = "当前 OneLinkAI 网关暂不支持该模型，已自动禁用"
 
+    await disable_onelink_legacy_compat_models(db, user_id, provider)
     return synced_models
+
+
+async def disable_onelink_legacy_compat_models(
+    db: AsyncSession,
+    user_id: UUID,
+    provider: ApiProvider,
+) -> dict[str, int]:
+    result = await db.execute(
+        select(ModelConfig).where(
+            and_(
+                ModelConfig.user_id == user_id,
+                ModelConfig.provider_id == provider.id,
+                ModelConfig.model_id.in_(ONECLICK_LEGACY_COMPAT_MODEL_IDS),
+            )
+        )
+    )
+    legacy_models = result.scalars().all()
+
+    disabled_count = 0
+    for model in legacy_models:
+        changed = False
+        if model.is_enabled:
+            model.is_enabled = False
+            changed = True
+        if model.is_default:
+            model.is_default = False
+            changed = True
+        if changed:
+            disabled_count += 1
+
+    return {
+        "disabled_count": disabled_count,
+        "matched_count": len(legacy_models),
+    }
 
 
 async def cleanup_onelink_legacy_models(

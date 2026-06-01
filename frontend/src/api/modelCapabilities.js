@@ -3,13 +3,86 @@ const DEFAULT_IMAGE_RESOLUTIONS = ['1K'];
 const DEFAULT_VIDEO_RATIOS = ['16:9'];
 const DEFAULT_VIDEO_RESOLUTIONS = ['720P'];
 const DEFAULT_VIDEO_DURATIONS = ['5'];
+const DEFAULT_VIDEO_GENERATION_MODES = ['full'];
 const DEFAULT_VIDEO_REFERENCE_MODES = ['full'];
+const VIDEO_GENERATION_MODE_LABELS = {
+  full: '全能参考',
+  text_to_video: '文生视频',
+  first_frame: '首帧参考',
+  start_end: '首尾帧',
+  reference_subjects: '主体参考',
+  multiframe: '智能多帧',
+  video_ref: '视频参考',
+};
 const VIDEO_REFERENCE_MODE_LABELS = {
   full: '全能参考',
   video_ref: '首尾帧',
   first_frame: '首帧参考',
   last_frame: '尾帧参考',
 };
+
+function getModelId(model) {
+  return String(model?.modelId || model?.model_id || model?.value || '').trim();
+}
+
+const KLING_UNIFIED_VIDEO_MODEL_IDS = ['video-kling-v3', 'kling-v2-6', 'kling-v1', 'kling-v1-6', 'kling-v3'];
+const KLING_OMNI_VIDEO_MODEL_IDS = ['video-kling-v3-omni', 'kling-video-o1', 'kling-v3-omni'];
+const HAPPYHORSE_TEXT_MODEL_IDS = ['happyhorse-1.0-t2v'];
+const HAPPYHORSE_IMAGE_MODEL_IDS = ['happyhorse-1.0-i2v'];
+const HAPPYHORSE_REFERENCE_MODEL_IDS = ['happyhorse-1.0-r2v'];
+
+function getKlingVideoModeLabels(modelId) {
+  if (KLING_UNIFIED_VIDEO_MODEL_IDS.includes(modelId)) {
+    return {
+      ...VIDEO_REFERENCE_MODE_LABELS,
+      full: '文生视频',
+      first_frame: '首帧参考',
+    };
+  }
+  if (KLING_OMNI_VIDEO_MODEL_IDS.includes(modelId)) {
+    return {
+      ...VIDEO_REFERENCE_MODE_LABELS,
+      video_ref: '参考视频驱动',
+    };
+  }
+  return VIDEO_REFERENCE_MODE_LABELS;
+}
+
+function getVideoGenerationModeLabel(value, capabilities = {}) {
+  if (capabilities.isKlingUnifiedModel && value === 'reference_subjects') return '多图参考';
+  if (capabilities.isKlingOmniModel && value === 'video_ref') return '参考视频驱动';
+  if (HAPPYHORSE_IMAGE_MODEL_IDS.includes(capabilities.modelId) && value === 'first_frame') return '图生视频';
+  if (HAPPYHORSE_REFERENCE_MODEL_IDS.includes(capabilities.modelId) && value === 'reference_subjects') return '参考生视频';
+  return VIDEO_GENERATION_MODE_LABELS[value] || value;
+}
+
+function getVideoSemanticConfig(model) {
+  const modelId = getModelId(model);
+  const isKlingUnifiedModel = KLING_UNIFIED_VIDEO_MODEL_IDS.includes(modelId);
+  const isKlingOmniModel = KLING_OMNI_VIDEO_MODEL_IDS.includes(modelId);
+  const isHappyHorseTextModel = HAPPYHORSE_TEXT_MODEL_IDS.includes(modelId);
+  const isHappyHorseImageModel = HAPPYHORSE_IMAGE_MODEL_IDS.includes(modelId);
+  const isHappyHorseReferenceModel = HAPPYHORSE_REFERENCE_MODEL_IDS.includes(modelId);
+  return {
+    modelId,
+    referenceModeLabels: getKlingVideoModeLabels(modelId),
+    isKlingUnifiedModel,
+    supportsKlingTextMode: isKlingUnifiedModel,
+    supportsKlingImageMode: isKlingUnifiedModel,
+    supportsKlingMultiImageMode: isKlingUnifiedModel,
+    isKlingTextModel: ['kling-v2-6', 'kling-v3'].includes(modelId),
+    isKlingImageModel: modelId === 'kling-v1',
+    isKlingMultiImageModel: modelId === 'kling-v1-6',
+    isKlingOmniModel,
+    isHappyHorseTextModel,
+    isHappyHorseImageModel,
+    isHappyHorseReferenceModel,
+  };
+}
+
+function getReferenceModeLabel(value, labels = VIDEO_REFERENCE_MODE_LABELS) {
+  return labels?.[value] || VIDEO_REFERENCE_MODE_LABELS[value] || value;
+}
 
 function normalizeList(value) {
   if (!Array.isArray(value)) return [];
@@ -60,6 +133,7 @@ export function getImageModelCapabilities(model) {
   const resolutionSizeMap = rawCapabilities?.resolution_size_map && typeof rawCapabilities.resolution_size_map === 'object'
     ? rawCapabilities.resolution_size_map
     : {};
+  const modelId = getModelId(model);
 
   const supportedRatios = uniqueList(rawCapabilities.supported_aspect_ratios);
   const supportedResolutions = uniqueList(
@@ -69,6 +143,7 @@ export function getImageModelCapabilities(model) {
   );
 
   return {
+    modelId,
     category: rawCapabilities.category || 'image',
     supportedRatios: supportedRatios.length ? supportedRatios : DEFAULT_IMAGE_RATIOS,
     supportedResolutions: supportedResolutions.length ? supportedResolutions : DEFAULT_IMAGE_RESOLUTIONS,
@@ -149,6 +224,9 @@ export function getImageCapabilitySummary(model, referenceCount = 0, count = 1) 
   if (!capabilities.supportsMultiImage || normalizedCount > capabilities.maxOutputImages) {
     summary.push('当前模型不支持更高的多图输出');
   }
+  if (capabilities.notes) {
+    summary.push(capabilities.notes);
+  }
 
   return {
     lines: summary,
@@ -160,6 +238,9 @@ export function getVideoModelCapabilities(model) {
   const rawCapabilities = model?.capabilities && typeof model.capabilities === 'object'
     ? model.capabilities
     : {};
+  const semanticConfig = getVideoSemanticConfig(model);
+  const supportsRatioSelection = rawCapabilities.supports_ratio_selection !== false;
+  const supportsDurationSelection = rawCapabilities.supports_duration_selection !== false;
 
   const supportedRatios = uniqueList(rawCapabilities.supported_aspect_ratios);
   const supportedResolutions = uniqueNormalizedList(
@@ -170,13 +251,20 @@ export function getVideoModelCapabilities(model) {
     rawCapabilities.supported_durations,
     normalizeVideoDurationValue,
   );
+  const supportedGenerationModes = uniqueList(rawCapabilities.supported_generation_modes);
   const referenceModes = uniqueList(rawCapabilities.reference_modes);
 
   return {
+    modelId: semanticConfig.modelId,
     category: rawCapabilities.category || 'video',
-    supportedRatios: supportedRatios.length ? supportedRatios : DEFAULT_VIDEO_RATIOS,
+    supportedRatios: supportsRatioSelection
+      ? (supportedRatios.length ? supportedRatios : DEFAULT_VIDEO_RATIOS)
+      : [],
     supportedResolutions: supportedResolutions.length ? supportedResolutions : DEFAULT_VIDEO_RESOLUTIONS,
-    supportedDurations: supportedDurations.length ? supportedDurations : DEFAULT_VIDEO_DURATIONS,
+    supportedDurations: supportsDurationSelection
+      ? (supportedDurations.length ? supportedDurations : DEFAULT_VIDEO_DURATIONS)
+      : [],
+    supportedGenerationModes: supportedGenerationModes.length ? supportedGenerationModes : DEFAULT_VIDEO_GENERATION_MODES,
     referenceModes: referenceModes.length ? referenceModes : DEFAULT_VIDEO_REFERENCE_MODES,
     maxReferenceImages: toNonNegativeInteger(rawCapabilities.max_reference_images, 0),
     maxReferenceVideos: toNonNegativeInteger(rawCapabilities.max_reference_videos, 0),
@@ -193,17 +281,50 @@ export function getVideoModelCapabilities(model) {
     supportsReferenceAudio: rawCapabilities.supports_reference_audio === true,
     supportsGenerateAudioToggle: rawCapabilities.supports_generate_audio_toggle === true,
     supportsWatermarkToggle: rawCapabilities.supports_watermark_toggle === true,
+    supportsTextOnly: rawCapabilities.supports_text_only === true,
+    supportsReferenceSubjects: rawCapabilities.supports_reference_subjects === true,
+    supportsMultiframe: rawCapabilities.supports_multiframe === true,
+    supportsAudioType: rawCapabilities.supports_audio_type === true,
+    supportsOffPeak: rawCapabilities.supports_off_peak === true,
+    supportsAudioSetting: rawCapabilities.supports_audio_setting === true,
+    supportsVideoEdit: rawCapabilities.supports_video_edit === true,
+    supportsRatioSelection,
+    supportsDurationSelection,
     requiresFirstFrame: rawCapabilities.requires_first_frame === true,
     requiresReferenceVideo: rawCapabilities.requires_reference_video === true,
+    maxSubjects: toNonNegativeInteger(rawCapabilities.max_subjects, 0),
+    maxSubjectImagesPerSubject: toNonNegativeInteger(rawCapabilities.max_subject_images_per_subject, 0),
+    maxMultiframeSegments: toNonNegativeInteger(rawCapabilities.max_multiframe_segments, 0),
+    referenceModeLabels: semanticConfig.referenceModeLabels,
+    isKlingUnifiedModel: semanticConfig.isKlingUnifiedModel,
+    supportsKlingTextMode: semanticConfig.supportsKlingTextMode,
+    supportsKlingImageMode: semanticConfig.supportsKlingImageMode,
+    supportsKlingMultiImageMode: semanticConfig.supportsKlingMultiImageMode,
+    isKlingTextModel: semanticConfig.isKlingTextModel,
+    isKlingImageModel: semanticConfig.isKlingImageModel,
+    isKlingMultiImageModel: semanticConfig.isKlingMultiImageModel,
+    isKlingOmniModel: semanticConfig.isKlingOmniModel,
+    isHappyHorseTextModel: semanticConfig.isHappyHorseTextModel,
+    isHappyHorseImageModel: semanticConfig.isHappyHorseImageModel,
+    isHappyHorseReferenceModel: semanticConfig.isHappyHorseReferenceModel,
     notes: rawCapabilities.notes || '',
     raw: rawCapabilities,
   };
 }
 
-export function getVideoReferenceModeOptions(model) {
-  return getVideoModelCapabilities(model).referenceModes.map((value) => ({
+export function getVideoGenerationModeOptions(model) {
+  const capabilities = getVideoModelCapabilities(model);
+  return capabilities.supportedGenerationModes.map((value) => ({
     value,
-    label: VIDEO_REFERENCE_MODE_LABELS[value] || value,
+    label: getVideoGenerationModeLabel(value, capabilities),
+  }));
+}
+
+export function getVideoReferenceModeOptions(model) {
+  const capabilities = getVideoModelCapabilities(model);
+  return capabilities.referenceModes.map((value) => ({
+    value,
+    label: getReferenceModeLabel(value, capabilities.referenceModeLabels),
   }));
 }
 
@@ -227,10 +348,27 @@ export function getVideoCapabilitySummary(model) {
   if (capabilities.supportedDurations.length) {
     summary.push(`时长：${capabilities.supportedDurations.map((value) => `${value}s`).join(' / ')}`);
   }
-  if (capabilities.referenceModes.length) {
-    summary.push(`参考模式：${capabilities.referenceModes.map((value) => VIDEO_REFERENCE_MODE_LABELS[value] || value).join(' / ')}`);
+  if (capabilities.supportedGenerationModes.length) {
+    summary.push(`生成方式：${capabilities.supportedGenerationModes.map((value) => {
+      return getVideoGenerationModeLabel(value, capabilities);
+    }).join(' / ')}`);
   }
-  if (capabilities.referenceModes.includes('full')) {
+  if (capabilities.referenceModes.length) {
+    summary.push(`参考模式：${capabilities.referenceModes.map((value) => getReferenceModeLabel(value, capabilities.referenceModeLabels)).join(' / ')}`);
+  }
+  if (capabilities.isKlingUnifiedModel) {
+    summary.push('当前模型按同一真实模型名承接文生视频、单图参考和多图参考，接口会按输入素材自动分发');
+  } else if (capabilities.isKlingMultiImageModel) {
+    summary.push('当前模型会把参考图按多图参考语义提交，不展示首尾帧语义');
+  } else if (capabilities.isKlingOmniModel) {
+    summary.push('当前模型按参考视频驱动语义提交，不使用首尾帧模式');
+  } else if (capabilities.isHappyHorseTextModel) {
+    summary.push('当前模型仅支持纯文生视频，不接受参考素材');
+  } else if (capabilities.isHappyHorseImageModel) {
+    summary.push('当前模型仅支持单张首帧图生视频，输出比例跟随输入图片近似一致');
+  } else if (capabilities.isHappyHorseReferenceModel) {
+    summary.push('当前模型仅支持多图参考生视频，可上传 1 至 9 张参考图');
+  } else if (capabilities.referenceModes.includes('full')) {
     summary.push('全能参考下首帧、尾帧、参考视频、参考音频都可按需提供');
   }
   if (capabilities.maxReferenceImages > 0) {
@@ -426,13 +564,18 @@ export function resolveVideoSelection(model, selection = {}) {
   const requestedRatio = String(selection.ratio || '').trim();
   const requestedResolution = normalizeVideoResolutionValue(selection.resolution);
   const requestedDuration = normalizeVideoDurationValue(selection.duration);
+  const requestedGenerationMode = String(selection.generationMode || '').trim();
   const requestedReferenceMode = String(selection.referenceMode || '').trim();
   const requestedWithAudio = selection.withAudio;
   const reasons = [];
 
   const allowedRatios = capabilities.supportedRatios;
-  let nextRatio = requestedRatio;
-  if (nextRatio && !allowedRatios.includes(nextRatio)) {
+  let nextRatio = capabilities.supportsRatioSelection ? requestedRatio : '';
+  if (!capabilities.supportsRatioSelection) {
+    if (requestedRatio) {
+      reasons.push(buildReason('ratio', requestedRatio, '', '当前模型不支持手动选择比例'));
+    }
+  } else if (nextRatio && !allowedRatios.includes(nextRatio)) {
     nextRatio = allowedRatios[0] || '';
     reasons.push(buildReason('ratio', requestedRatio, nextRatio, `当前模型不支持比例 ${requestedRatio}`));
   } else if (!nextRatio) {
@@ -449,12 +592,25 @@ export function resolveVideoSelection(model, selection = {}) {
   }
 
   const allowedDurations = capabilities.supportedDurations;
-  let nextDuration = requestedDuration;
-  if (nextDuration && !allowedDurations.includes(nextDuration)) {
+  let nextDuration = capabilities.supportsDurationSelection ? requestedDuration : '';
+  if (!capabilities.supportsDurationSelection) {
+    if (requestedDuration) {
+      reasons.push(buildReason('duration', requestedDuration, '', '当前模型不支持手动选择时长'));
+    }
+  } else if (nextDuration && !allowedDurations.includes(nextDuration)) {
     nextDuration = allowedDurations[0] || '';
     reasons.push(buildReason('duration', requestedDuration, nextDuration, `当前模型不支持 ${requestedDuration} 秒时长`));
   } else if (!nextDuration) {
     nextDuration = allowedDurations[0] || '';
+  }
+
+  const allowedGenerationModes = capabilities.supportedGenerationModes;
+  let nextGenerationMode = requestedGenerationMode;
+  if (nextGenerationMode && !allowedGenerationModes.includes(nextGenerationMode)) {
+    nextGenerationMode = allowedGenerationModes[0] || '';
+    reasons.push(buildReason('generationMode', requestedGenerationMode, nextGenerationMode, `当前模型不支持 ${requestedGenerationMode} 生成方式`));
+  } else if (!nextGenerationMode) {
+    nextGenerationMode = allowedGenerationModes[0] || '';
   }
 
   const allowedReferenceModes = capabilities.referenceModes;
@@ -476,11 +632,13 @@ export function resolveVideoSelection(model, selection = {}) {
     nextRatio,
     nextResolution,
     nextDuration,
+    nextGenerationMode,
     nextReferenceMode,
     nextWithAudio,
     allowedRatios,
     allowedResolutions,
     allowedDurations,
+    allowedGenerationModes,
     allowedReferenceModes,
     changed: reasons.length > 0,
     reasons,
@@ -535,6 +693,11 @@ export function buildVideoCapabilityCorrectionMessage(modelName, previousSelecti
   }
   if (nextSelection.nextDuration) {
     lines.push(`- 时长：${previousSelection.duration || '未设置'} -> ${nextSelection.nextDuration}s`);
+  }
+  if (nextSelection.nextGenerationMode) {
+    lines.push(
+      `- 方式：${VIDEO_GENERATION_MODE_LABELS[previousSelection.generationMode] || previousSelection.generationMode || '未设置'} -> ${VIDEO_GENERATION_MODE_LABELS[nextSelection.nextGenerationMode] || nextSelection.nextGenerationMode}`,
+    );
   }
   if (nextSelection.nextReferenceMode) {
     lines.push(

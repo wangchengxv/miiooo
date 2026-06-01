@@ -32,6 +32,7 @@ from app.services.media_storage import (
     persist_many_if_external,
     resolve_upload_path,
 )
+from app.services.video_frame import ExtractedVideoFrame, extract_video_frame
 from app.utils.url_security import validate_outbound_url
 
 router = APIRouter()
@@ -116,6 +117,39 @@ def _to_response(a: Asset) -> AssetResponse:
         deleted_at=a.deleted_at.isoformat() if a.deleted_at else None,
         created_at=a.created_at.isoformat(),
     )
+
+
+def _is_creation_video_asset(asset: Asset) -> bool:
+    metadata = asset.metadata_json or {}
+    source = metadata.get("source")
+    if source in {"creation_video", "creation_shot_video", "creation_upload"}:
+        return True
+    return source == "upload" and metadata.get("uploaded_via") == "creation"
+
+
+def _build_extracted_frame_metadata(asset: Asset, extracted: ExtractedVideoFrame) -> dict:
+    original_metadata = dict(asset.metadata_json or {})
+    source = "creation_video_frame_extract" if _is_creation_video_asset(asset) else "video_frame_extract"
+    extra: dict = {
+        "source": source,
+        "frame_position": extracted.frame_position,
+        "extracted_from": "video_frame",
+        "source_video_asset_id": str(asset.id),
+        "source_video_url": asset.file_url,
+        "source_video_name": asset.name,
+        "source_video_category": asset.category,
+        "source_video_source": original_metadata.get("source"),
+    }
+    if extracted.duration is not None:
+        extra["source_video_duration"] = extracted.duration
+    if original_metadata.get("ratio"):
+        extra["ratio"] = original_metadata.get("ratio")
+    if original_metadata.get("resolution") or asset.size:
+        extra["resolution"] = original_metadata.get("resolution") or asset.size
+    for field_name in ("uploaded_via", "session_id", "shot_id"):
+        if original_metadata.get(field_name) is not None:
+            extra[field_name] = original_metadata.get(field_name)
+    return build_managed_storage_metadata(import_source="video_frame_extract", extra=extra)
 
 
 def _sanitize_asset_url(url: str | None, *, field_name: str) -> str | None:
@@ -280,6 +314,63 @@ async def get_asset(
     if not asset:
         raise HTTPException(status_code=404, detail="资产不存在")
     return _to_response(asset)
+
+
+class ExtractAssetFrameRequest(BaseModel):
+    position: Literal["first", "last"]
+
+
+@router.post("/{asset_id}/extract-frame", response_model=AssetResponse)
+async def extract_asset_frame(
+    asset_id: str,
+    req: ExtractAssetFrameRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        apply_asset_visibility(
+            select(Asset).where(Asset.id == UUID(asset_id), Asset.user_id == user.id)
+        )
+    )
+    asset = result.scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="资产不存在")
+    if asset.asset_type != "video":
+        raise HTTPException(status_code=400, detail="仅支持对视频资产提取首帧或尾帧")
+    if not asset.file_url:
+        raise HTTPException(status_code=400, detail="当前视频资产缺少文件地址")
+
+    try:
+        extracted = await extract_video_frame(asset.file_url, req.position)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    image_asset = Asset(
+        user_id=asset.user_id,
+        project_id=asset.project_id,
+        subject_id=asset.subject_id,
+        name=f"{_sanitize_download_name(asset.name)}-{'首帧' if req.position == 'first' else '尾帧'}",
+        asset_type="image",
+        category=asset.category or "reference",
+        file_url=extracted.frame_url,
+        thumbnail_url=extracted.frame_url,
+        prompt=asset.prompt,
+        model=asset.model,
+        size=(asset.metadata_json or {}).get("resolution") or asset.size,
+        is_primary=False,
+        is_starred=False,
+        metadata_json=_build_extracted_frame_metadata(asset, extracted),
+        description=asset.description or asset.prompt,
+        reference_image_urls=None,
+    )
+    db.add(image_asset)
+    await db.commit()
+    await db.refresh(image_asset)
+    return _to_response(image_asset)
 
 
 @router.get("/{asset_id}/download")

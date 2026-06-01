@@ -435,6 +435,7 @@ export async function apiGenerateImage(projectId, shotId, params = {}) {
   const referenceImages = Array.isArray(params.refImages)
     ? params.refImages.map((item) => extractMediaUrl(item)).filter(Boolean)
     : [];
+  const resolvedCount = Number(params.count ?? params.imageCount);
 
   const response = await apiRequest(
     `/api/projects/${projectId}/storyboards/${shotId}/generate-image`,
@@ -446,6 +447,7 @@ export async function apiGenerateImage(projectId, shotId, params = {}) {
         resolution: params.resolution || undefined,
         aspect_ratio: params.ratio || undefined,
         reference_images: referenceImages.length > 0 ? referenceImages : undefined,
+        count: Number.isFinite(resolvedCount) && resolvedCount > 0 ? resolvedCount : undefined,
       },
     },
   );
@@ -486,7 +488,10 @@ export async function apiGenerateVideo(projectId, shotId, params = {}) {
         duration: parseDuration(params.duration) ?? undefined,
         resolution: normalizeVideoResolution(params.resolution || params.quality),
         sound_effect: Boolean(params.sound),
-        reference_video_url: referenceMode === 'full' ? extractMediaUrl(params.referenceVideo) : undefined,
+        reference_video_url:
+          referenceMode === 'full' || referenceMode === 'video_ref'
+            ? extractMediaUrl(params.referenceVideo)
+            : undefined,
         reference_audio_url: referenceMode === 'full' ? extractMediaUrl(params.referenceAudio) : undefined,
         reference_images: referenceImages.length > 0 ? referenceImages : undefined,
         mentions: mentions?.length ? mentions : undefined,

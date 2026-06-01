@@ -21,16 +21,19 @@ const RECOMMENDATION_GRADIENT =
   'linear-gradient(in oklab 180deg, oklab(75.5% -0.102 -0.072 / 10%) 0%, oklab(23.4% -0.001 -.0004) 100%)';
 const ONELINK_GUIDE_URL = 'https://gcn0je6sgrhe.feishu.cn/docx/S5jJdyONIoKbRsxGWEhczH8mnAe';
 const ONELINK_OFFICIAL_URL = 'http://www.onelinkai.cloud';
+const AIPING_DEFAULT_BASE_URL = 'https://aiping.cn/api';
+const AIPING_PLACEHOLDER_NOTE = '保存 AI Ping API Key 后，后端会自动完成 provider 配置、同步并启用 `MiniMax-Speech-2.8-hd` 配音模型；当前仍保留手动补充模型入口，便于后续扩展。';
 const DEFAULT_PROVIDER_NAME = 'API服务商';
 const MODEL_TABS = ['对话模型', '图片模型', '视频模型', '配音模型'];
 const TAB_SLIDE_DURATION = 220;
 const MAX_PROVIDER_CARDS = 9;
-const MAX_CUSTOM_PROVIDERS = MAX_PROVIDER_CARDS - 1;
+const MAX_CUSTOM_PROVIDERS = MAX_PROVIDER_CARDS - 2;
 const PROVIDER_OPTIONS = [
   { label: 'OpenAI Compatible', value: 'openai-compatible' },
   { label: 'SiliconFlow', value: 'siliconflow' },
   { label: 'Volcengine', value: 'volcengine' },
 ];
+const PROVIDER_DEFAULT_BASE_URLS = {};
 
 function createEmptyModelDraft() {
   return { name: '', identifier: '', note: '' };
@@ -44,6 +47,8 @@ function sortModels(models) {
   return [...models].sort((a, b) => {
     if (a.enabled && !b.enabled) return -1;
     if (!a.enabled && b.enabled) return 1;
+    if (a.isDefault && !b.isDefault) return -1;
+    if (!a.isDefault && b.isDefault) return 1;
     if (a.enabled && b.enabled) {
       if (a.isNew && !b.isNew) return -1;
       if (!a.isNew && b.isNew) return 1;
@@ -70,11 +75,19 @@ function createDefaultState() {
     childView: null,
     onelinkProviderId: null,
     onelinkEnabled: false,
+    onelinkImageWatermarkEnabled: false,
+    onelinkVideoWatermarkEnabled: false,
     activeModelTab: '对话模型',
     activeCustomProviderId: null,
     onelinkApiKey: '',
     onelinkApiKeyMasked: '',
     onelinkCreatedDate: '',
+    aipingProviderId: null,
+    aipingEnabled: false,
+    aipingApiKey: '',
+    aipingApiKeyMasked: '',
+    aipingBaseUrl: AIPING_DEFAULT_BASE_URL,
+    aipingCreatedDate: '',
     customProviders: [],
     customProviderDraft: createCustomProviderDraft(),
     onelinkModelsByTab: {
@@ -83,7 +96,14 @@ function createDefaultState() {
       '视频模型': [],
       '配音模型': [],
     },
+    aipingModelsByTab: {
+      '对话模型': [],
+      '图片模型': [],
+      '视频模型': [],
+      '配音模型': [],
+    },
     onelinkModelDraft: createEmptyModelDraft(),
+    aipingModelDraft: createEmptyModelDraft(),
     customProviderModelDraft: createEmptyModelDraft(),
   };
 }
@@ -268,6 +288,24 @@ function CardTextButton({ icon, label, onClick, disabled = false }) {
           {label}
         </div>
       </div>
+    </button>
+  );
+}
+
+function DefaultStateButton({ active = false, onClick, disabled = false }) {
+  const stateClassName = active
+    ? 'border-[#2DC3E133] bg-[#2DC3E11A] text-[#2DC3E1]'
+    : 'border-[#FFFFFF14] bg-[#FFFFFF08] text-[#FFFFFFCC] hover:bg-[#FFFFFF10] active:bg-[#FFFFFF08]';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`flex h-[24px] shrink-0 items-center justify-center rounded-md border px-[8px] text-xs/4 transition-colors disabled:pointer-events-none disabled:opacity-50 ${stateClassName}`}
+      style={{ fontFamily: active ? FONT_MEDIUM : FONT }}
+    >
+      {active ? '默认中' : '设为默认'}
     </button>
   );
 }
@@ -469,12 +507,12 @@ function RecommendationBanner() {
 
 const CARD_BASE = 'flex flex-col items-center gap-3 px-[16px] py-3 flex-1 rounded-lg h-50 bg-[#1D1E1E] text-xs/4 cursor-pointer hover:bg-[#242525] active:bg-[#141414] transition-colors';
 
-function InitialProviderCard({ onConfigure, onToggle }) {
+function InitialProviderCard({ title = 'OneLinkAI', buttonLabel = '开始配置API', onConfigure, onToggle }) {
   return (
     <div className={CARD_BASE} onClick={onConfigure}>
       <div className="flex items-center justify-between gap-3 self-stretch">
         <div className="flex-1 text-base/5 font-medium text-white" style={{ fontFamily: FONT_MEDIUM }}>
-          OneLinkAI
+          {title}
         </div>
         <div onClick={(e) => e.stopPropagation()}>
           <StatusSwitch on={false} onClick={onToggle} />
@@ -482,7 +520,7 @@ function InitialProviderCard({ onConfigure, onToggle }) {
       </div>
       <div className="flex flex-1 items-center justify-center self-stretch">
         <AccentButton className="h-9" onClick={(e) => { e.stopPropagation(); onConfigure(); }} textClassName="text-center">
-          开始配置API
+          {buttonLabel}
         </AccentButton>
       </div>
     </div>
@@ -559,25 +597,34 @@ function CustomProviderCard({ configured, enabled, modelCount, providerName, onC
 }
 
 function MainModal({
-  configured,
+  onelinkConfigured,
   onelinkEnabled,
   onelinkModelsByTab,
   onelinkCreatedDate,
+  aipingConfigured,
+  aipingEnabled,
+  aipingModelsByTab,
+  aipingCreatedDate,
   onClose,
   onOpenOneLink,
+  onOpenAiPing,
   onOpenCustomProvider,
   onComplete,
   onEditOneLink,
+  onEditAiPing,
   onToggleOneLink,
+  onToggleAiPing,
   customProviders,
   canAddCustomProvider,
   onEditCustomProvider,
   onToggleCustomProvider,
   onDeleteCustomProvider,
   onTestOneLink,
+  onTestAiPing,
   onTestCustomProvider,
 }) {
   const onelinkModelCount = countModels(onelinkModelsByTab);
+  const aipingModelCount = countModels(aipingModelsByTab);
 
   return (
     <div className="[font-synthesis:none] flex h-[600px] w-[800px] max-w-[calc(100vw-48px)] flex-col overflow-hidden text-xs/4 antialiased">
@@ -599,7 +646,7 @@ function MainModal({
           </div>
           <div className="flex flex-wrap items-start gap-[16px] self-stretch">
             <div className="w-[calc((100%-32px)/3)]">
-              {configured ? (
+              {onelinkConfigured ? (
                 <ConfiguredProviderCard
                   title="OneLinkAI"
                   modelCount={onelinkModelCount}
@@ -610,7 +657,23 @@ function MainModal({
                   onToggle={onToggleOneLink}
                 />
               ) : (
-                <InitialProviderCard onConfigure={onOpenOneLink} onToggle={onOpenOneLink} />
+                <InitialProviderCard title="OneLinkAI" onConfigure={onOpenOneLink} onToggle={onOpenOneLink} />
+              )}
+            </div>
+
+            <div className="w-[calc((100%-32px)/3)]">
+              {aipingConfigured ? (
+                <ConfiguredProviderCard
+                  title="AI Ping"
+                  modelCount={aipingModelCount}
+                  date={aipingCreatedDate || '--'}
+                  enabled={aipingEnabled}
+                  onEdit={onEditAiPing}
+                  onTest={() => onTestAiPing('aiping')}
+                  onToggle={onToggleAiPing}
+                />
+              ) : (
+                <InitialProviderCard title="AI Ping" onConfigure={onOpenAiPing} onToggle={onOpenAiPing} />
               )}
             </div>
 
@@ -655,6 +718,8 @@ function MainModal({
           <div className="whitespace-pre-wrap text-[14px] leading-[150%] text-text-secondary" style={{ fontFamily: FONT }}>
             OneLinkAI 会根据后端预置模型自动同步当前账号可用模型，现已接入 {onelinkModelCount} 个模型。
             <br />
+            AI Ping 现已支持输入 API Key 后自动完成 provider 配置，并同步启用 `MiniMax-Speech-2.8-hd` 配音模型。
+            <br />
             您也可以添加自定义 API 服务商，并为不同服务商维护独立模型列表。
           </div>
         </div>
@@ -688,10 +753,10 @@ function NestedModal({ title, children, footer, onClose }) {
   );
 }
 
-function ModelTabs({ activeTab, onChange }) {
+function ModelTabs({ activeTab, onChange, tabs = MODEL_TABS }) {
   return (
     <div className="flex items-start gap-[24px] self-stretch">
-      {MODEL_TABS.map((tab) => {
+      {tabs.map((tab) => {
         const active = tab === activeTab;
         return (
           <button
@@ -714,7 +779,7 @@ function ModelTabs({ activeTab, onChange }) {
   );
 }
 
-const ModelCard = forwardRef(function ModelCard({ model, onToggle, onDelete, animating = false }, ref) {
+const ModelCard = forwardRef(function ModelCard({ model, onToggle, onDelete, onSetDefault, animating = false }, ref) {
   return (
     <div
       ref={ref}
@@ -722,8 +787,11 @@ const ModelCard = forwardRef(function ModelCard({ model, onToggle, onDelete, ani
       style={animating ? { animation: 'model-card-disable 280ms ease' } : undefined}
     >
       <div className="flex items-center gap-1.5 justify-between self-stretch py-[8px]">
-        <div className="w-fit shrink-0 font-medium text-white text-sm/4.5" style={{ fontFamily: FONT_MEDIUM }}>
-          {model.name}
+        <div className="flex min-w-0 items-center gap-[8px]">
+          <div className="w-fit shrink-0 font-medium text-white text-sm/4.5" style={{ fontFamily: FONT_MEDIUM }}>
+            {model.name}
+          </div>
+          <DefaultStateButton active={model.isDefault} onClick={onSetDefault} />
         </div>
         <div className="flex items-center gap-3 justify-end">
           <StatusSwitch on={model.enabled} onClick={onToggle} onLabel="启用" />
@@ -752,6 +820,9 @@ function ConfigModelModal({
   apiPlaceholder,
   onApiChange,
   apiDisabled = false,
+  watermarkSettings = null,
+  tabs = MODEL_TABS,
+  helperText = '',
   activeTab,
   onChangeTab,
   modelsByTab,
@@ -759,16 +830,19 @@ function ConfigModelModal({
   onCancel,
   onSave,
   onToggleModel,
+  onSetDefaultModel,
   onDeleteModel,
   onTest,
 }) {
-  const activeTabIndex = Math.max(MODEL_TABS.indexOf(activeTab), 0);
+  const visibleTabs = Array.isArray(tabs) && tabs.length ? tabs : MODEL_TABS;
+  const resolvedActiveTab = visibleTabs.includes(activeTab) ? activeTab : visibleTabs[0];
+  const activeTabIndex = Math.max(visibleTabs.indexOf(resolvedActiveTab), 0);
   const [disablingId, setDisablingId] = useState(null);
   const cardRefs = useRef({});
   const pendingFlip = useRef(false);
   const prevPositions = useRef({});
 
-  const activeModels = modelsByTab[activeTab] ?? [];
+  const activeModels = modelsByTab[resolvedActiveTab] ?? [];
 
   const snapshotPositions = useCallback(() => {
     prevPositions.current = {};
@@ -838,32 +912,65 @@ function ConfigModelModal({
         </div>
       </div>
 
+      {Array.isArray(watermarkSettings) && watermarkSettings.length ? (
+        <div className="flex flex-col items-start gap-[8px] self-stretch">
+          <div className="self-stretch text-sm/4.5 text-text-primary" style={{ fontFamily: FONT }}>
+            默认 AI 水印
+          </div>
+          <div className="flex flex-col gap-[8px] self-stretch">
+            {watermarkSettings.map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-[12px] self-stretch rounded-lg bg-neutral-300 px-[12px] py-[10px] outline outline-1 outline-stroke-outline"
+              >
+                <div className="flex min-w-0 flex-col gap-[2px]">
+                  <div className="text-sm/4.5 text-text-primary" style={{ fontFamily: FONT }}>
+                    {item.label}
+                  </div>
+                  <div className="text-xs/4 text-text-secondary" style={{ fontFamily: FONT }}>
+                    {item.description}
+                  </div>
+                </div>
+                <StatusSwitch on={item.enabled} onClick={item.onToggle} />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {helperText ? (
+        <div className="self-stretch rounded-lg bg-neutral-300 px-[12px] py-[10px] text-xs/4 text-text-secondary outline outline-1 outline-stroke-outline" style={{ fontFamily: FONT }}>
+          {helperText}
+        </div>
+      ) : null}
+
       <div className="flex flex-1 flex-col items-start gap-[12px] self-stretch overflow-hidden min-h-0">
-        <ModelTabs activeTab={activeTab} onChange={onChangeTab} />
+        <ModelTabs activeTab={resolvedActiveTab} onChange={onChangeTab} tabs={visibleTabs} />
         <div className="w-full flex-1 overflow-hidden min-h-0">
           <div
             className="flex h-full will-change-transform"
             style={{
-              width: `${MODEL_TABS.length * 100}%`,
-              transform: `translateX(-${activeTabIndex * (100 / MODEL_TABS.length)}%)`,
+              width: `${visibleTabs.length * 100}%`,
+              transform: `translateX(-${activeTabIndex * (100 / visibleTabs.length)}%)`,
               transition: `transform ${TAB_SLIDE_DURATION}ms ease`,
             }}
           >
-            {MODEL_TABS.map((tab) => {
+            {visibleTabs.map((tab) => {
               const tabModels = modelsByTab[tab] ?? [];
               return (
-                <div key={tab} className="flex shrink-0 flex-col gap-[12px] overflow-y-auto pr-[2px]" style={{ width: `${100 / MODEL_TABS.length}%`, height: '100%' }}>
+                <div key={tab} className="flex shrink-0 flex-col gap-[12px] overflow-y-auto pr-[2px]" style={{ width: `${100 / visibleTabs.length}%`, height: '100%' }}>
                   {tabModels.map((model) => (
                     <ModelCard
                       key={model.id}
-                      ref={(el) => { if (tab === activeTab) cardRefs.current[model.id] = el; }}
+                      ref={(el) => { if (tab === resolvedActiveTab) cardRefs.current[model.id] = el; }}
                       model={model}
-                      animating={tab === activeTab && disablingId === model.id}
+                      animating={tab === resolvedActiveTab && disablingId === model.id}
                       onToggle={() => handleToggleModel(model.id)}
+                      onSetDefault={() => onSetDefaultModel?.(model.id)}
                       onDelete={() => onDeleteModel(model.id)}
                     />
                   ))}
-                  {tabModels.length < 30 && (
+                  {tabModels.length < 30 && onAddModel ? (
                     <SecondaryButton
                       className="h-9 w-full justify-center shrink-0"
                       icon={<PlusIcon className="h-[16px] w-[16px] text-text-secondary" />}
@@ -872,7 +979,7 @@ function ConfigModelModal({
                     >
                       添加模型
                     </SecondaryButton>
-                  )}
+                  ) : null}
                 </div>
               );
             })}
@@ -962,10 +1069,19 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       mainConfigured: config.mainConfigured ?? current.mainConfigured,
       onelinkProviderId: config.onelinkProviderId ?? current.onelinkProviderId,
       onelinkEnabled: config.onelinkEnabled ?? current.onelinkEnabled,
+      onelinkImageWatermarkEnabled: config.onelinkImageWatermarkEnabled ?? current.onelinkImageWatermarkEnabled,
+      onelinkVideoWatermarkEnabled: config.onelinkVideoWatermarkEnabled ?? current.onelinkVideoWatermarkEnabled,
       onelinkApiKey: '',
       onelinkApiKeyMasked: config.onelinkApiKeyMasked ?? current.onelinkApiKeyMasked,
       onelinkCreatedDate: config.onelinkCreatedDate ?? current.onelinkCreatedDate,
       onelinkModelsByTab: config.onelinkModelsByTab ?? current.onelinkModelsByTab,
+      aipingProviderId: config.aipingProviderId ?? current.aipingProviderId,
+      aipingEnabled: config.aipingEnabled ?? current.aipingEnabled,
+      aipingApiKey: '',
+      aipingApiKeyMasked: config.aipingApiKeyMasked ?? current.aipingApiKeyMasked,
+      aipingBaseUrl: config.aipingBaseUrl ?? current.aipingBaseUrl,
+      aipingCreatedDate: config.aipingCreatedDate ?? current.aipingCreatedDate,
+      aipingModelsByTab: config.aipingModelsByTab ?? current.aipingModelsByTab,
       customProviders: config.customProviders ?? current.customProviders,
       ...extra,
     }));
@@ -978,10 +1094,12 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
 
       const providerId = target === 'onelink'
         ? savedConfig.onelinkProviderId
+        : target === 'aiping'
+          ? savedConfig.aipingProviderId
         : target;
       const result = await apiTestConnection({
         providerId,
-        apiKey: target === 'onelink' ? state.onelinkApiKey : '',
+        apiKey: target === 'onelink' ? state.onelinkApiKey : target === 'aiping' ? state.aipingApiKey : '',
       });
 
       showToast(result?.success ? 'success' : 'error', result?.message || (result?.success ? '连接成功！' : '连接失败'));
@@ -1067,9 +1185,19 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
     setState((current) => ({ ...current, [draftKey]: { ...current[draftKey], [field]: value } }));
 
   const updateCustomProviderDraft = (field, value) =>
-    setState((current) => ({ ...current, customProviderDraft: { ...current.customProviderDraft, [field]: value } }));
+    setState((current) => {
+      const nextDraft = { ...current.customProviderDraft, [field]: value };
+      if (field === 'vendor') {
+        const defaultBaseUrl = PROVIDER_DEFAULT_BASE_URLS[value];
+        if (defaultBaseUrl && !String(current.customProviderDraft.baseUrl || '').trim()) {
+          nextDraft.baseUrl = defaultBaseUrl;
+        }
+      }
+      return { ...current, customProviderDraft: nextDraft };
+    });
 
   const openOneLinkConfig = () => setState((current) => ({ ...current, childView: 'onelink-config' }));
+  const openAiPingConfig = () => setState((current) => ({ ...current, childView: 'aiping-config', activeModelTab: '配音模型' }));
   const openCustomProviderForm = () =>
     setState((current) => ({
       ...current,
@@ -1103,6 +1231,25 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       showToast('success', 'OneLinkAI 配置已保存');
     } catch (error) {
       showToast('error', error?.message || '保存 OneLinkAI 配置失败');
+    }
+  };
+
+  const saveAiPingConfig = async () => {
+    try {
+      const savedConfig = await apiSaveApiConfig({
+        ...state,
+        mainConfigured: true,
+        aipingEnabled: true,
+      });
+      applyRemoteConfig(savedConfig, {
+        childView: null,
+        aipingModelDraft: createEmptyModelDraft(),
+        activeModelTab: '配音模型',
+      });
+      onConfigured?.();
+      showToast('success', 'AI Ping 配置已保存');
+    } catch (error) {
+      showToast('error', error?.message || '保存 AI Ping 配置失败');
     }
   };
 
@@ -1161,6 +1308,29 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       };
     });
 
+  const addAipingModel = () =>
+    setState((current) => {
+      const draft = current.aipingModelDraft;
+      const tab = current.activeModelTab;
+      const newModel = {
+        id: `aipingModels-${Date.now()}`,
+        name: draft.name.trim(),
+        modelId: draft.identifier.trim(),
+        identifier: draft.identifier.trim(),
+        description: draft.note.trim(),
+        enabled: true,
+        isNew: true,
+      };
+      const sorted = sortModels([...(current.aipingModelsByTab[tab] ?? []), newModel]);
+      return {
+        ...current,
+        aipingModelsByTab: { ...current.aipingModelsByTab, [tab]: sorted },
+        aipingModelDraft: createEmptyModelDraft(),
+        childView: 'aiping-config',
+        activeModelTab: '配音模型',
+      };
+    });
+
   const addCustomProviderModel = () =>
     setState((current) => {
       const draft = current.customProviderModelDraft;
@@ -1204,6 +1374,18 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       };
     });
 
+  const deleteAipingModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        aipingModelsByTab: {
+          ...current.aipingModelsByTab,
+          [tab]: (current.aipingModelsByTab[tab] ?? []).filter((m) => m.id !== modelId),
+        },
+      };
+    });
+
   const deleteCustomProviderModel = (modelId) =>
     setState((current) => {
       const tab = current.activeModelTab;
@@ -1232,11 +1414,25 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       const updated = (current.onelinkModelsByTab[tab] ?? []).map((model) => {
         if (model.id !== modelId) return model;
         const nowEnabled = !model.enabled;
-        return { ...model, enabled: nowEnabled, isNew: false, justDisabled: !nowEnabled };
+        return { ...model, enabled: nowEnabled, isDefault: nowEnabled ? model.isDefault : false, isNew: false, justDisabled: !nowEnabled };
       });
       return {
         ...current,
         onelinkModelsByTab: { ...current.onelinkModelsByTab, [tab]: sortModels(updated) },
+      };
+    });
+
+  const toggleAipingModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      const updated = (current.aipingModelsByTab[tab] ?? []).map((model) => {
+        if (model.id !== modelId) return model;
+        const nowEnabled = !model.enabled;
+        return { ...model, enabled: nowEnabled, isDefault: nowEnabled ? model.isDefault : false, isNew: false, justDisabled: !nowEnabled };
+      });
+      return {
+        ...current,
+        aipingModelsByTab: { ...current.aipingModelsByTab, [tab]: sortModels(updated) },
       };
     });
 
@@ -1255,8 +1451,75 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
                     (provider.modelsByTab?.[tab] ?? []).map((model) => {
                       if (model.id !== modelId) return model;
                       const nowEnabled = !model.enabled;
-                      return { ...model, enabled: nowEnabled, isNew: false, justDisabled: !nowEnabled };
+                      return { ...model, enabled: nowEnabled, isDefault: nowEnabled ? model.isDefault : false, isNew: false, justDisabled: !nowEnabled };
                     }),
+                  ),
+                },
+              }
+            : provider,
+        ),
+      };
+    });
+
+  const setOnelinkDefaultModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        onelinkModelsByTab: {
+          ...current.onelinkModelsByTab,
+          [tab]: sortModels(
+            (current.onelinkModelsByTab[tab] ?? []).map((model) => ({
+              ...model,
+              enabled: model.id === modelId ? true : model.enabled,
+              isDefault: model.id === modelId,
+              isNew: false,
+              justDisabled: model.id === modelId ? false : model.justDisabled,
+            })),
+          ),
+        },
+      };
+    });
+
+  const setAipingDefaultModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        aipingModelsByTab: {
+          ...current.aipingModelsByTab,
+          [tab]: sortModels(
+            (current.aipingModelsByTab[tab] ?? []).map((model) => ({
+              ...model,
+              enabled: model.id === modelId ? true : model.enabled,
+              isDefault: model.id === modelId,
+              isNew: false,
+              justDisabled: model.id === modelId ? false : model.justDisabled,
+            })),
+          ),
+        },
+      };
+    });
+
+  const setCustomProviderDefaultModel = (modelId) =>
+    setState((current) => {
+      const tab = current.activeModelTab;
+      return {
+        ...current,
+        customProviders: current.customProviders.map((provider) =>
+          provider.id === current.activeCustomProviderId
+            ? {
+                ...provider,
+                modelsByTab: {
+                  ...(provider.modelsByTab ?? createEmptyModelsByTab()),
+                  [tab]: sortModels(
+                    (provider.modelsByTab?.[tab] ?? []).map((model) => ({
+                      ...model,
+                      enabled: model.id === modelId ? true : model.enabled,
+                      isDefault: model.id === modelId,
+                      isNew: false,
+                      justDisabled: model.id === modelId ? false : model.justDisabled,
+                    })),
                   ),
                 },
               }
@@ -1279,6 +1542,8 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
     try {
       if (type === 'onelinkModel') {
         deleteOnelinkModel(id);
+      } else if (type === 'aipingModel') {
+        deleteAipingModel(id);
       } else if (type === 'customProviderModel') {
         deleteCustomProviderModel(id);
       } else if (type === 'customProvider') {
@@ -1300,6 +1565,22 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             apiValue={state.onelinkApiKey}
             apiPlaceholder={state.onelinkApiKeyMasked || '输入你的API'}
             onApiChange={(event) => updateState('onelinkApiKey', event.target.value)}
+            watermarkSettings={[
+              {
+                key: 'image-watermark',
+                label: '图片 AI 水印',
+                description: '默认关闭；开启后，支持该能力的图片模型会生成带 AI 水印的资产。',
+                enabled: state.onelinkImageWatermarkEnabled,
+                onToggle: () => updateState('onelinkImageWatermarkEnabled', !state.onelinkImageWatermarkEnabled),
+              },
+              {
+                key: 'video-watermark',
+                label: '视频 AI 水印',
+                description: '默认关闭；开启后，支持该能力的视频模型会生成带 AI 水印的资产。',
+                enabled: state.onelinkVideoWatermarkEnabled,
+                onToggle: () => updateState('onelinkVideoWatermarkEnabled', !state.onelinkVideoWatermarkEnabled),
+              },
+            ]}
             activeTab={state.activeModelTab}
             onChangeTab={(tab) => updateState('activeModelTab', tab)}
             modelsByTab={state.onelinkModelsByTab}
@@ -1307,6 +1588,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onCancel={closeChild}
             onSave={saveOneLinkConfig}
             onToggleModel={toggleOnelinkModel}
+            onSetDefaultModel={setOnelinkDefaultModel}
             onDeleteModel={(id) => requestDelete('onelinkModel', id)}
             onTest={() => testConnection('onelink')}
           />
@@ -1319,6 +1601,37 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onChange={(field, value) => updateDraft('onelinkModelDraft', field, value)}
             onCancel={() => updateState('childView', 'onelink-config')}
             onSave={addOnelinkModel}
+          />
+        );
+      case 'aiping-config':
+        return (
+          <ConfigModelModal
+            title="配置 AI Ping API"
+            apiValue={state.aipingApiKey}
+            apiPlaceholder={state.aipingApiKeyMasked || '输入你的API'}
+            onApiChange={(event) => updateState('aipingApiKey', event.target.value)}
+            helperText={AIPING_PLACEHOLDER_NOTE}
+            tabs={['配音模型']}
+            activeTab={state.activeModelTab}
+            onChangeTab={(tab) => updateState('activeModelTab', tab)}
+            modelsByTab={state.aipingModelsByTab}
+            onAddModel={() => updateState('childView', 'edit-aiping-model')}
+            onCancel={closeChild}
+            onSave={saveAiPingConfig}
+            onToggleModel={toggleAipingModel}
+            onSetDefaultModel={setAipingDefaultModel}
+            onDeleteModel={(id) => requestDelete('aipingModel', id)}
+            onTest={() => testConnection('aiping')}
+          />
+        );
+      case 'edit-aiping-model':
+        return (
+          <EditModelModal
+            draft={state.aipingModelDraft}
+            title="添加模型"
+            onChange={(field, value) => updateDraft('aipingModelDraft', field, value)}
+            onCancel={() => updateState('childView', 'aiping-config')}
+            onSave={addAipingModel}
           />
         );
       case 'custom-provider-form':
@@ -1337,6 +1650,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onCancel={closeChild}
             onSave={saveCustomProviderModelConfig}
             onToggleModel={toggleCustomProviderModel}
+            onSetDefaultModel={setCustomProviderDefaultModel}
             onDeleteModel={(id) => requestDelete('customProviderModel', id)}
             onTest={() => testConnection(activeCustomProvider?.id)}
           />
@@ -1368,19 +1682,33 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
       <div className="fixed inset-0 z-[60] flex items-center justify-center bg-surface-overlay p-[24px] backdrop-blur-[20px]" onClick={closeMain}>
         <div className="relative overflow-hidden rounded-2xl" onClick={(event) => event.stopPropagation()}>
           <MainModal
-            configured={Boolean(state.onelinkProviderId)}
+            onelinkConfigured={Boolean(state.onelinkProviderId)}
             onelinkEnabled={state.onelinkEnabled}
             onelinkModelsByTab={state.onelinkModelsByTab}
             onelinkCreatedDate={state.onelinkCreatedDate}
+            aipingConfigured={Boolean(state.aipingProviderId)}
+            aipingEnabled={state.aipingEnabled}
+            aipingModelsByTab={state.aipingModelsByTab}
+            aipingCreatedDate={state.aipingCreatedDate}
             onClose={closeMain}
             onOpenOneLink={openOneLinkConfig}
+            onOpenAiPing={openAiPingConfig}
             onOpenCustomProvider={openCustomProviderForm}
             onComplete={closeMain}
             onEditOneLink={openOneLinkConfig}
+            onEditAiPing={openAiPingConfig}
             onToggleOneLink={() =>
               setState((current) => {
                 if (!current.onelinkProviderId) return { ...current, childView: 'onelink-config' };
                 return { ...current, onelinkEnabled: !current.onelinkEnabled };
+              })
+            }
+            onToggleAiPing={() =>
+              setState((current) => {
+                if (!current.aipingProviderId) {
+                  return { ...current, childView: 'aiping-config', activeModelTab: '配音模型' };
+                }
+                return { ...current, aipingEnabled: !current.aipingEnabled };
               })
             }
             customProviders={state.customProviders}
@@ -1389,6 +1717,7 @@ export default function ApiConfigModal({ open, onClose, onConfigured }) {
             onToggleCustomProvider={toggleCustomProvider}
             onDeleteCustomProvider={(id) => requestDelete('customProvider', id)}
             onTestOneLink={testConnection}
+            onTestAiPing={testConnection}
             onTestCustomProvider={testConnection}
           />
 

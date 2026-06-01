@@ -13,6 +13,12 @@ from app.schemas.provider import (
     CreateProviderRequest, UpdateProviderRequest, ProviderResponse,
     OneClickSetupRequest, OneClickSetupResponse, OneClickCleanupResponse, PresetModelInfo,
 )
+from app.services.aiping_presets import (
+    AIPING_BASE_URL,
+    AIPING_PRESET_MODELS,
+    AIPING_PROVIDER_NAME,
+    sync_aiping_preset_models,
+)
 from app.services.onelink_presets import (
     ONECLICK_BASE_URL,
     ONECLICK_PRESET_MODELS,
@@ -30,7 +36,11 @@ router = APIRouter()
 
 def _to_response(p: ApiProvider) -> ProviderResponse:
     masked = mask_api_key(decrypt_api_key(p.api_key_encrypted))
-    base_url = normalize_onelink_base_url(p.base_url)
+    base_url = (
+        normalize_onelink_base_url(p.base_url)
+        if p.provider_type == "onelink"
+        else p.base_url
+    )
     return ProviderResponse(
         id=str(p.id),
         name=p.name,
@@ -38,6 +48,8 @@ def _to_response(p: ApiProvider) -> ProviderResponse:
         base_url=base_url,
         api_key_masked=masked,
         is_enabled=p.is_enabled,
+        default_image_watermark=bool(p.default_image_watermark),
+        default_video_watermark=bool(p.default_video_watermark),
         is_connected=p.is_connected,
         last_tested_at=p.last_tested_at.isoformat() if p.last_tested_at else None,
         created_at=p.created_at.isoformat(),
@@ -60,6 +72,8 @@ async def create_provider(req: CreateProviderRequest, user: User = Depends(get_c
         provider_type=req.provider_type,
         base_url=safe_base_url,
         api_key_encrypted=encrypt_api_key(req.api_key),
+        default_image_watermark=False,
+        default_video_watermark=False,
     )
     db.add(provider)
     await db.commit()
@@ -85,6 +99,10 @@ async def update_provider(provider_id: str, req: UpdateProviderRequest, user: Us
         provider.api_key_encrypted = encrypt_api_key(req.api_key)
     if req.is_enabled is not None:
         provider.is_enabled = req.is_enabled
+    if req.default_image_watermark is not None:
+        provider.default_image_watermark = req.default_image_watermark
+    if req.default_video_watermark is not None:
+        provider.default_video_watermark = req.default_video_watermark
 
     await db.commit()
     await db.refresh(provider)
@@ -110,16 +128,83 @@ async def test_connection(provider_id: str, user: User = Depends(get_current_use
     if not provider:
         raise HTTPException(status_code=404, detail="服务商不存在")
 
-    base_url = normalize_onelink_base_url(provider.base_url) or ONECLICK_BASE_URL
+    base_url = (
+        normalize_onelink_base_url(provider.base_url) or ONECLICK_BASE_URL
+        if provider.provider_type == "onelink"
+        else (provider.base_url or AIPING_BASE_URL)
+    )
     if provider.base_url != base_url:
         provider.base_url = base_url
-    success, message = await test_provider_connection(base_url, provider.api_key_encrypted)
+    success, message = await test_provider_connection(
+        base_url,
+        provider.api_key_encrypted,
+        provider_type=provider.provider_type,
+    )
 
     provider.is_connected = success
     provider.last_tested_at = datetime.utcnow()
     await db.commit()
 
     return {"success": success, "message": message}
+
+
+@router.post("/aiping-setup", response_model=OneClickSetupResponse)
+async def aiping_setup(req: OneClickSetupRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    encrypted_key = encrypt_api_key(req.api_key)
+
+    result = await db.execute(
+        select(ApiProvider).where(
+            and_(ApiProvider.user_id == user.id, ApiProvider.name == AIPING_PROVIDER_NAME)
+        )
+    )
+    provider = result.scalar_one_or_none()
+
+    if provider:
+        provider.api_key_encrypted = encrypted_key
+        provider.base_url = AIPING_BASE_URL
+        provider.is_enabled = True
+    else:
+        provider = ApiProvider(
+            user_id=user.id,
+            name=AIPING_PROVIDER_NAME,
+            provider_type="aiping",
+            base_url=AIPING_BASE_URL,
+            api_key_encrypted=encrypted_key,
+            default_image_watermark=False,
+            default_video_watermark=False,
+        )
+        db.add(provider)
+
+    await db.flush()
+    await sync_aiping_preset_models(db, user.id, provider)
+
+    created_models: list[PresetModelInfo] = [
+        PresetModelInfo(
+            name=preset["name"],
+            model_id=preset["model_id"],
+            category=preset["category"],
+            description=preset["description"],
+        )
+        for preset in AIPING_PRESET_MODELS
+    ]
+
+    success, message = await test_provider_connection(
+        AIPING_BASE_URL,
+        encrypted_key,
+        provider_type="aiping",
+    )
+    provider.is_connected = success
+    provider.last_tested_at = datetime.utcnow()
+
+    await db.commit()
+    await db.refresh(provider)
+
+    return OneClickSetupResponse(
+        provider=_to_response(provider),
+        models=created_models,
+        test_success=success,
+        test_message=message,
+    )
 
 
 @router.post("/oneclick-setup", response_model=OneClickSetupResponse)
@@ -144,6 +229,8 @@ async def oneclick_setup(req: OneClickSetupRequest, user: User = Depends(get_cur
             provider_type="onelink",
             base_url=ONECLICK_BASE_URL,
             api_key_encrypted=encrypted_key,
+            default_image_watermark=False,
+            default_video_watermark=False,
         )
         db.add(provider)
 
@@ -163,7 +250,11 @@ async def oneclick_setup(req: OneClickSetupRequest, user: User = Depends(get_cur
         for preset in ONECLICK_PRESET_MODELS
     ]
 
-    success, message = await test_provider_connection(ONECLICK_BASE_URL, encrypted_key)
+    success, message = await test_provider_connection(
+        ONECLICK_BASE_URL,
+        encrypted_key,
+        provider_type="onelink",
+    )
     provider.is_connected = success
     provider.last_tested_at = datetime.utcnow()
 

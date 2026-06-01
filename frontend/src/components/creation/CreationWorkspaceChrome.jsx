@@ -342,8 +342,8 @@ export function TaskCard({ task, type }) {
   return (
     <div
       style={{
-        width: type === 'video' ? 'calc(50% - 8px)' : '196px',
-        minWidth: type === 'video' ? '300px' : '196px',
+        width: type === 'video' ? 'calc(50% - 12px)' : '196px',
+        minWidth: type === 'video' ? '280px' : '196px',
         borderRadius: '16px',
         border: '1px solid rgba(255,255,255,0.08)',
         backgroundColor: '#151515',
@@ -438,18 +438,35 @@ export function MediaCard({
   const metaText = type === 'audio'
     ? item.text || item.voiceName || ''
     : item.prompt || item.model || '';
+  const handleCardActivate = () => {
+    if (batchMode) {
+      onToggleSelect(item.id);
+      return;
+    }
+    onPreview(item);
+  };
 
   return (
     <div
+      role="button"
+      tabIndex={0}
+      onClick={handleCardActivate}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          handleCardActivate();
+        }
+      }}
       style={{
-        width: type === 'video' ? 'calc(50% - 8px)' : type === 'audio' ? '100%' : '196px',
-        minWidth: type === 'video' ? '300px' : type === 'audio' ? '100%' : '196px',
+        width: type === 'video' ? 'calc(50% - 12px)' : type === 'audio' ? '100%' : '196px',
+        minWidth: type === 'video' ? '280px' : type === 'audio' ? '100%' : '196px',
         borderRadius: '16px',
         overflow: 'hidden',
         backgroundColor: '#161616',
         border: selected ? '1px solid #2DC3E1' : '1px solid rgba(255,255,255,0.08)',
         display: 'flex',
         flexDirection: type === 'audio' ? 'row' : 'column',
+        cursor: 'pointer',
       }}
     >
       <div
@@ -468,6 +485,7 @@ export function MediaCard({
           <input
             type="checkbox"
             checked={selected}
+            onClick={(event) => event.stopPropagation()}
             onChange={() => onToggleSelect(item.id)}
             style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 2 }}
           />
@@ -475,7 +493,10 @@ export function MediaCard({
         {type === 'audio' ? (
           <button
             type="button"
-            onClick={() => onPreview(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPreview(item);
+            }}
             style={{
               border: 'none',
               background: 'transparent',
@@ -491,7 +512,10 @@ export function MediaCard({
           <img
             src={previewUrl}
             alt=""
-            onClick={() => onPreview(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPreview(item);
+            }}
             style={{
               width: '100%',
               height: '100%',
@@ -502,7 +526,10 @@ export function MediaCard({
         ) : type === 'video' ? (
           <button
             type="button"
-            onClick={() => onPreview(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPreview(item);
+            }}
             style={{
               border: 'none',
               background: 'transparent',
@@ -575,14 +602,26 @@ export function MediaCard({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {!batchMode ? (
             <>
-              <GhostButton compact onClick={() => onToggleFavorite(item)}>
+              <GhostButton compact onClick={(event) => {
+                event.stopPropagation();
+                onToggleFavorite(item);
+              }}>
                 {item.liked || item.favorite ? '取消收藏' : '收藏'}
               </GhostButton>
-              <GhostButton compact onClick={() => onDownload(item)}>下载</GhostButton>
-              <GhostButton compact danger onClick={() => onDelete(item)}>删除</GhostButton>
+              <GhostButton compact onClick={(event) => {
+                event.stopPropagation();
+                onDownload(item);
+              }}>下载</GhostButton>
+              <GhostButton compact danger onClick={(event) => {
+                event.stopPropagation();
+                onDelete(item);
+              }}>删除</GhostButton>
             </>
           ) : (
-            <GhostButton compact onClick={() => onToggleSelect(item.id)}>
+            <GhostButton compact onClick={(event) => {
+              event.stopPropagation();
+              onToggleSelect(item.id);
+            }}>
               {selected ? '取消选中' : '选中'}
             </GhostButton>
           )}
@@ -801,6 +840,16 @@ function IconModalCopy({ color = 'currentColor' }) {
   );
 }
 
+function IconModalImage({ color = 'currentColor' }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <rect x="1.75" y="2.333" width="10.5" height="9.333" rx="1.5" stroke={color} />
+      <circle cx="4.958" cy="5.25" r="1.042" fill={color} />
+      <path d="M12.25 9.625L9.441 7.048C9.172 6.801 8.753 6.804 8.487 7.054L6.929 8.516L5.52 7.2C5.254 6.951 4.838 6.949 4.57 7.195L1.75 9.771" stroke={color} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function resolveImageSourceLabel(item = {}) {
   if (item.shotId) return '分镜生成';
   if (item.projectId) return '项目关联创作';
@@ -838,6 +887,8 @@ export function PreviewModal({
   onDelete,
   onToggleFavorite,
   onCopyPrompt,
+  onExtractFirstFrame,
+  onExtractLastFrame,
 }) {
   const audioRef = useRef(null);
   const videoRef = useRef(null);
@@ -1386,6 +1437,18 @@ export function PreviewModal({
                 <PreviewActionButton onClick={onDownload} disabled={busy}>
                   <IconModalDownload />
                   下载视频
+                </PreviewActionButton>
+              ) : null}
+              {onExtractFirstFrame ? (
+                <PreviewActionButton onClick={onExtractFirstFrame} disabled={busy}>
+                  <IconModalImage />
+                  提取首帧
+                </PreviewActionButton>
+              ) : null}
+              {onExtractLastFrame ? (
+                <PreviewActionButton onClick={onExtractLastFrame} disabled={busy}>
+                  <IconModalImage />
+                  提取尾帧
                 </PreviewActionButton>
               ) : null}
               {onToggleFavorite ? (

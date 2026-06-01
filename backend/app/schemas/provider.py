@@ -13,6 +13,8 @@ class UpdateProviderRequest(BaseModel):
     base_url: str | None = None
     api_key: str | None = None
     is_enabled: bool | None = None
+    default_image_watermark: bool | None = None
+    default_video_watermark: bool | None = None
 
 
 class ProviderResponse(BaseModel):
@@ -22,6 +24,8 @@ class ProviderResponse(BaseModel):
     base_url: str | None
     api_key_masked: str
     is_enabled: bool
+    default_image_watermark: bool
+    default_video_watermark: bool
     is_connected: bool
     last_tested_at: str | None
     created_at: str

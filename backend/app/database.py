@@ -23,18 +23,19 @@ async def ensure_runtime_schema_compatibility() -> None:
         result = await conn.execute(
             text(
                 """
-                SELECT column_name
+                SELECT table_name, column_name
                 FROM information_schema.columns
                 WHERE table_schema = 'public'
-                  AND table_name = 'project_script_histories'
+                  AND table_name IN ('project_script_histories', 'api_providers')
                 """
             )
         )
-        columns = {row[0] for row in result}
-        if not columns:
-            return
+        table_columns: dict[str, set[str]] = {}
+        for table_name, column_name in result:
+            table_columns.setdefault(table_name, set()).add(column_name)
 
-        if "snapshot_type" not in columns:
+        history_columns = table_columns.get("project_script_histories", set())
+        if "snapshot_type" not in history_columns and history_columns:
             await conn.execute(
                 text(
                     """
@@ -44,12 +45,49 @@ async def ensure_runtime_schema_compatibility() -> None:
                 )
             )
 
-        if "snapshot_payload" not in columns:
+        if "snapshot_payload" not in history_columns and history_columns:
             await conn.execute(
                 text(
                     """
                     ALTER TABLE project_script_histories
                     ADD COLUMN snapshot_payload JSON NULL
+                    """
+                )
+            )
+
+        provider_columns = table_columns.get("api_providers", set())
+        if "default_image_watermark" not in provider_columns and provider_columns:
+            await conn.execute(
+                text(
+                    """
+                    ALTER TABLE api_providers
+                    ADD COLUMN default_image_watermark BOOLEAN NOT NULL DEFAULT FALSE
+                    """
+                )
+            )
+            await conn.execute(
+                text(
+                    """
+                    ALTER TABLE api_providers
+                    ALTER COLUMN default_image_watermark DROP DEFAULT
+                    """
+                )
+            )
+
+        if "default_video_watermark" not in provider_columns and provider_columns:
+            await conn.execute(
+                text(
+                    """
+                    ALTER TABLE api_providers
+                    ADD COLUMN default_video_watermark BOOLEAN NOT NULL DEFAULT FALSE
+                    """
+                )
+            )
+            await conn.execute(
+                text(
+                    """
+                    ALTER TABLE api_providers
+                    ALTER COLUMN default_video_watermark DROP DEFAULT
                     """
                 )
             )

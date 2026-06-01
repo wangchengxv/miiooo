@@ -399,8 +399,16 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `base_url`
 - `api_key_masked`
 - `is_enabled`
+- `default_image_watermark`
+- `default_video_watermark`
 - `is_connected`
 - `last_tested_at`
+
+说明：
+
+- `default_image_watermark` / `default_video_watermark` 为服务商级默认 AI 水印开关
+- 当前默认值均为 `false`
+- 图片/视频生成接口在未显式传 `watermark` 时，会自动继承对应 provider 默认值
 
 ### 8.2 新建服务商
 
@@ -427,6 +435,8 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `base_url`
 - `api_key`
 - `is_enabled`
+- `default_image_watermark`
+- `default_video_watermark`
 
 ### 8.4 删除服务商
 
@@ -455,6 +465,31 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `test_success`
 - `test_message`
 
+### 8.7 AI Ping 一键配置配音模型
+
+- `POST /api/providers/aiping-setup`
+
+请求体：
+
+```json
+{
+  "api_key": "sk-xxx"
+}
+```
+
+返回重点：
+
+- `provider`
+- `models`
+- `test_success`
+- `test_message`
+
+说明：
+
+- 保存后会自动创建或更新 `AI Ping` provider，并启用该 provider
+- 当前会自动同步并启用预置配音模型 `MiniMax-Speech-2.8-hd`
+- 连通性测试会按 AI Ping 真实 TTS 协议调用 `/api/v1/audio/speech`，而不是走 OpenAI `/v1/models`
+
 ## 9. 模型配置模块 `models`
 
 路由前缀：`/api/models`
@@ -466,6 +501,13 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 常用查询参数：
 
 - `category?`
+
+补充说明：
+
+- 若当前用户已配置 `OneLinkAI` 或 `AI Ping` provider，后端会在读取模型列表前自动补齐对应预置模型
+- `AI Ping` 当前会自动补齐 `MiniMax-Speech-2.8-hd` 到 `voice` 分类
+- `OneLinkAI` 不再同步 `TTS-1`；旧库里若仍有 `tts-1` 记录，会在读取模型列表时自动禁用，避免继续暴露到前端
+- 兼容旧请求：若历史前端仍传 `model=tts-1`，后端会优先回退到当前已启用的 `voice` 默认模型，而不是直接把旧模型继续暴露出来
 
 ### 9.2 新建模型
 
@@ -479,7 +521,9 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
   "name": "GPT-4.1",
   "model_id": "gpt-4.1",
   "category": "chat",
-  "description": "对话模型"
+  "description": "对话模型",
+  "is_enabled": true,
+  "is_default": false
 }
 ```
 
@@ -493,6 +537,11 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `is_default`
 - `name`
 - `description`
+
+补充说明：
+
+- 当 `is_default=true` 时，后端会自动清理同分类下其它默认模型，并确保当前模型处于启用状态
+- 当禁用当前默认模型，或显式传 `is_default=false` 时，会同步清掉该模型的默认标记，避免“默认模型已停用”这种失真状态
 
 ### 9.4 删除模型
 
@@ -943,6 +992,36 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 }
 ```
 
+### 15.7 提取视频首帧/尾帧
+
+- `POST /api/assets/{asset_id}/extract-frame`
+- 鉴权：是
+
+请求体：
+
+```json
+{
+  "position": "first"
+}
+```
+
+字段说明：
+
+- `position`：仅支持 `first | last`
+
+行为说明：
+
+- 仅支持 `asset_type = video` 的资产
+- 后端会基于托管视频文件真实提取首帧或尾帧
+- 提取结果会新建一条 `image` 资产并返回该图片资产信息
+- 若源视频属于创作来源，提取后的图片会进入创作图片列表；否则按原资产归属进入对应资产域
+
+常见错误：
+
+- `400`：不是视频资产，或 `position` 非法
+- `404`：资产不存在，或底层托管视频文件不存在
+- `500`：FFmpeg/FFprobe 缺失，或提帧过程失败
+
 ## 16. 分镜模块 `storyboards`
 
 路由前缀：`/api/projects/{project_id}/storyboards`
@@ -1260,6 +1339,10 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 
 - `GET /api/voices`
 
+说明：
+
+- 当前接口仍以 `voices` 表为主，主要承接历史系统音色、自定义音色、收藏与管理能力。
+
 返回重点：
 
 - `id`
@@ -1274,12 +1357,67 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
 - `provider`
 - `is_custom`
 - `is_favorite`
+- `source_label`
+- `supports_favorite`
+- `language_boost`
 
-### 18.2 收藏音色
+### 18.2 获取 MiniMax 官方系统音色列表
+
+- `GET /api/voices/official`
+
+说明：
+
+- 当前后端会固定抓取 `https://platform.minimax.io/docs/faq/system-voice-id.md`，解析 MiniMax 官方公开的系统音色清单，并在服务端做 1 小时缓存。
+- 该接口当前返回的是“官方系统音色”，不包含用户账号下的 `voice_cloning / voice_generation` 私有音色。
+- 创作页在模型为 `MiniMax-Speech-2.8-hd` 时，音色弹窗会优先使用该接口返回结果，而不是继续依赖本地 `voices` 表里的旧预置音色。
+- 因官方公开清单未提供收藏主键与试听地址，当前这批官方音色会返回 `supports_favorite=false`、`preview_url=null`。
+- 粤语音色会额外返回 `language_boost=Chinese,Yue`，前端提交配音时可直接透传。
+
+### 18.3 收藏音色
 
 - `POST /api/voices/{voice_id}/favorite`
 
-### 18.3 取消收藏音色
+说明：
+
+- 路径参数 `voice_id` 实际传的是 `voices.id`（数据库主键 UUID），不是 `voice_id` 文本字段
+
+### 18.4 新建自定义音色
+
+- `POST /api/voices/custom`
+
+请求方式：
+
+- `multipart/form-data`
+- 字段：
+  - `name`
+  - `file`
+  - 可选：`gender / age_group / language / style / emotions`
+
+说明：
+
+- 上传后会真实写入 `voices` 表，`is_custom=true`
+- 预览音频会托管保存到上传目录
+- 当前这一步只解决“音色落库 / 收藏 / 展示 / 管理”，不代表已经接通真实声纹克隆 TTS
+
+### 18.5 更新自定义音色
+
+- `PATCH /api/voices/{voice_id}`
+
+说明：
+
+- 仅允许当前用户更新自己创建的自定义音色
+- 当前主要用于重命名及补充基础标签字段
+
+### 18.6 删除自定义音色
+
+- `DELETE /api/voices/{voice_id}`
+
+说明：
+
+- 仅允许当前用户删除自己创建的自定义音色
+- 删除后会同时清理关联收藏记录与托管预览音频
+
+### 18.7 取消收藏音色
 
 - `DELETE /api/voices/{voice_id}/favorite`
 
@@ -1303,9 +1441,23 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
   "voice_id": "uuid",
   "storyboard_id": "uuid",
   "speed": 1.0,
-  "emotion": "calm"
+  "emotion": "calm",
+  "model": "MiniMax-Speech-2.8-hd"
 }
 ```
+
+补充说明：
+
+- `model` 可选；未传时会优先使用当前用户已启用的默认 `voice` 分类模型。
+- 配音链路会按 `voice` 分类模型反查所属 provider，不再固定写死 OneLinkAI。
+- 当前已兼容 AI Ping 这类使用 `/api/v1/audio/speech` 且返回 base64 音频数据的 TTS 供应商。
+- 保持当前中转供应商路由不变，不直接切到 MiniMax 官方地址；若底层 provider 是 AI Ping，则仍走现有代理地址。
+- 现已额外支持对齐 `MiniMax-Speech-2.8-hd` 官方文档的可选字段：
+  - `voice_setting`：可覆盖 `voice_id / speed / vol / pitch / emotion / text_normalization / latex_read`
+  - `audio_setting`：可传 `sample_rate / bitrate / format / channel / force_cbr`
+  - `pronunciation_dict`、`timbre_weights`、`language_boost`、`voice_modify`
+  - `subtitle_enable`、`subtitle_type`、`output_format`、`aigc_watermark`
+- 当前这组项目内配音接口仍是“同步非流式”语义；若传 `stream=true`，后端会直接报错提示暂不支持流式输出。
 
 ### 19.3 删除音频片段
 
@@ -1842,7 +1994,7 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
   "voice_id": "uuid",
   "speed": 1.0,
   "emotion": "calm",
-  "model": "tts-1"
+  "model": "MiniMax-Speech-2.8-hd"
 }
 ```
 
@@ -1998,9 +2150,19 @@ FastAPI 默认错误响应，前端重点读取 `detail`：
   "voice_id": "uuid",
   "speed": 1.0,
   "emotion": "warm",
-  "model": "tts-1"
+  "model": "MiniMax-Speech-2.8-hd",
+  "project_id": "uuid"
 }
 ```
+
+补充说明：
+
+- 若底层命中 `AI Ping` + `MiniMax-Speech-2.8-hd`，可额外传与官方文档一致的 `voice_setting / audio_setting / pronunciation_dict / timbre_weights / language_boost / voice_modify / subtitle_* / output_format / aigc_watermark`
+- 现已支持附带 `project_id`，创作页在选中项目后生成的独立配音会同时写入 `audio_clips.project_id` 与 `assets.project_id`，从而进入项目资产域
+- 路由内部也预留了 `session_id / shot_id` 口径，用于后续继续对齐创作会话/镜头级上下文
+- 路由地址保持当前项目的创作接口与供应商代理地址不变，不直接暴露或切换为 MiniMax 官方 URL
+- 当前创作音频接口同样只支持同步非流式输出
+- 若上游返回的是 `data:` / base64 内联音频，后端会先落为托管文件再写入创作音频记录与资产，前端最终拿到的是可稳定回显和下载的媒体 URL
 
 #### 28.6.2 获取音频列表
 

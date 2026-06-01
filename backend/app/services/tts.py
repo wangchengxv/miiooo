@@ -1,3 +1,7 @@
+import base64
+import binascii
+import re
+
 import httpx
 
 from app.utils.onelink_base_url import get_onelink_openai_compat_base_url
@@ -7,10 +11,93 @@ class TTSService:
     def __init__(self):
         pass
 
+    def _normalize_provider_type(self, provider_type: str | None) -> str:
+        return (provider_type or "onelink").strip().lower()
+
     def _headers(self, api_key: str) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+        }
+
+    def _resolve_aiping_request_url(self, base_url: str | None) -> str:
+        cleaned = (base_url or "").strip() or "https://aiping.cn/api"
+        trimmed = cleaned.rstrip("/")
+        if trimmed.endswith("/api/v1") or trimmed.endswith("/v1"):
+            return f"{trimmed}/audio/speech"
+        if trimmed.endswith("/api"):
+            return f"{trimmed}/v1/audio/speech"
+        return f"{trimmed}/api/v1/audio/speech"
+
+    def _aiping_audio_content_type(self, audio_format: str | None) -> str:
+        normalized_format = (audio_format or "mp3").strip().lower()
+        return {
+            "mp3": "audio/mpeg",
+            "wav": "audio/wav",
+            "ogg": "audio/ogg",
+            "opus": "audio/ogg",
+            "flac": "audio/flac",
+            "pcm": "audio/L16",
+            "pcmu_raw": "audio/basic",
+            "pcmu_wav": "audio/wav",
+        }.get(normalized_format, "audio/mpeg")
+
+    def _build_aiping_audio_data_uri(self, encoded_audio: str, audio_format: str | None) -> str:
+        normalized_audio = (encoded_audio or "").strip()
+        if not normalized_audio:
+            raise ValueError("AI Ping 配音接口未返回音频数据")
+        if normalized_audio.startswith(("data:", "http://", "https://", "/uploads/")):
+            return normalized_audio
+
+        content_type = self._aiping_audio_content_type(audio_format)
+        compact_audio = re.sub(r"\s+", "", normalized_audio)
+
+        if len(compact_audio) % 2 == 0:
+            try:
+                audio_bytes = bytes.fromhex(compact_audio)
+                if audio_bytes:
+                    return (
+                        f"data:{content_type};base64,"
+                        f"{base64.b64encode(audio_bytes).decode('ascii')}"
+                    )
+            except ValueError:
+                pass
+
+        try:
+            base64.b64decode(compact_audio, validate=True)
+        except binascii.Error as exc:
+            raise ValueError("AI Ping 配音接口返回的音频既不是合法 hex，也不是合法 base64") from exc
+        return f"data:{content_type};base64,{compact_audio}"
+
+    def _parse_aiping_response(self, data: dict, text: str) -> dict:
+        base_resp = data.get("base_resp") or {}
+        status_code = base_resp.get("status_code", 0)
+        if status_code not in (0, "0", None):
+            raise ValueError(base_resp.get("status_msg") or "AI Ping 配音接口返回失败")
+
+        payload = data.get("data") or {}
+        audio_base64 = payload.get("audio") or ""
+        if not str(audio_base64).strip():
+            raise ValueError("AI Ping 配音接口未返回音频数据")
+
+        extra_info = data.get("extra_info") or {}
+        audio_length = extra_info.get("audio_length")
+        duration = len(text) * 0.3
+        if isinstance(audio_length, (int, float)) and audio_length > 0:
+            duration = float(audio_length) / 1000.0
+
+        return {
+            "url": self._build_aiping_audio_data_uri(audio_base64, extra_info.get("audio_format")),
+            "duration": duration,
+            "metadata": {
+                "subtitle_file": payload.get("subtitle_file"),
+                "trace_id": data.get("trace_id"),
+                "status": payload.get("status"),
+                "base_resp": base_resp,
+                "extra_info": extra_info,
+                "provider": data.get("provider"),
+                "model": data.get("model"),
+            },
         }
 
     async def generate(
@@ -20,19 +107,72 @@ class TTSService:
         base_url: str = "https://api.onelinkai.cloud",
         voice: str = "zh-CN-XiaoxiaoNeural",
         speed: float = 1.0,
-        model: str = "tts-1",
+        model: str | None = None,
+        provider_type: str = "onelink",
+        provider_options: dict | None = None,
     ) -> dict:
+        normalized_provider_type = self._normalize_provider_type(provider_type)
+        request_url = f"{get_onelink_openai_compat_base_url(base_url).rstrip('/')}/v1/audio/speech"
         payload = {
-            "model": model,
+            "model": model or "",
             "input": text,
             "voice": voice,
             "speed": speed,
         }
+        if normalized_provider_type == "aiping":
+            normalized_options = provider_options or {}
+            if normalized_options.get("stream") is True:
+                raise ValueError("当前中转同步配音接口暂不支持 AI Ping 流式输出")
 
-        request_base_url = get_onelink_openai_compat_base_url(base_url)
+            request_url = self._resolve_aiping_request_url(base_url)
+            voice_setting = dict(normalized_options.get("voice_setting") or {})
+            audio_setting = normalized_options.get("audio_setting") or None
+            pronunciation_dict = normalized_options.get("pronunciation_dict") or None
+            timbre_weights = normalized_options.get("timbre_weights") or None
+            language_boost = normalized_options.get("language_boost")
+            voice_modify = normalized_options.get("voice_modify") or None
+            subtitle_enable = normalized_options.get("subtitle_enable")
+            subtitle_type = normalized_options.get("subtitle_type")
+            output_format = normalized_options.get("output_format")
+            aigc_watermark = normalized_options.get("aigc_watermark")
+
+            if not voice_setting.get("voice_id"):
+                voice_setting["voice_id"] = voice
+            if voice_setting.get("speed") is None:
+                voice_setting["speed"] = speed
+
+            payload = {
+                "model": model or "",
+                "text": text,
+                "stream": False,
+                "voice_setting": {
+                    "vol": 1,
+                    "pitch": 0,
+                    **voice_setting,
+                },
+            }
+            if audio_setting:
+                payload["audio_setting"] = audio_setting
+            if pronunciation_dict:
+                payload["pronunciation_dict"] = pronunciation_dict
+            if timbre_weights:
+                payload["timbre_weights"] = timbre_weights
+            if language_boost:
+                payload["language_boost"] = language_boost
+            if voice_modify:
+                payload["voice_modify"] = voice_modify
+            if subtitle_enable is not None:
+                payload["subtitle_enable"] = subtitle_enable
+            if subtitle_type:
+                payload["subtitle_type"] = subtitle_type
+            if output_format:
+                payload["output_format"] = output_format
+            if aigc_watermark is not None:
+                payload["aigc_watermark"] = aigc_watermark
+
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
-                f"{request_base_url.rstrip('/')}/v1/audio/speech",
+                request_url,
                 headers=self._headers(api_key),
                 json=payload,
             )
@@ -41,13 +181,15 @@ class TTSService:
             content_type = resp.headers.get("content-type", "")
             if "json" in content_type:
                 data = resp.json()
+                if normalized_provider_type == "aiping":
+                    return self._parse_aiping_response(data, text)
                 return {
                     "url": data.get("url") or data.get("audio_url", ""),
                     "duration": data.get("duration", len(text) * 0.3),
                 }
             else:
                 return {
-                    "url": f"{request_base_url.rstrip('/')}/v1/audio/speech?text={text[:20]}",
+                    "url": f"{request_url}?text={text[:20]}",
                     "duration": len(text) * 0.3,
                 }
 

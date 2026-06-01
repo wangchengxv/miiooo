@@ -2,6 +2,7 @@ import { apiDownload, apiRequest, buildApiUrl } from './http';
 
 export function normalizeMediaUrl(url) {
   if (!url) return null;
+  if (/^(?:data|blob):/i.test(url)) return url;
   if (/^https?:\/\//.test(url)) return url;
   if (url.startsWith('/')) return buildApiUrl(url);
   return buildApiUrl(`/${url}`);
@@ -73,6 +74,16 @@ function resolveAssetDuration(asset = {}) {
   return metadata.duration || metadata.video_duration || asset.duration || '';
 }
 
+function resolveAssetPrompt(asset = {}) {
+  const metadata = asset.metadata_json || asset.metadataJson || {};
+  return asset.prompt || metadata.text || metadata.text_preview || '';
+}
+
+function resolveAssetModel(asset = {}) {
+  const metadata = asset.metadata_json || asset.metadataJson || {};
+  return asset.model || metadata.model || '';
+}
+
 function normalizePickerAsset(asset = {}) {
   const type = asset.asset_type || asset.type || null;
   const url = normalizeMediaUrl(asset.file_url || asset.url || asset.original_url || asset.audio_url);
@@ -80,6 +91,7 @@ function normalizePickerAsset(asset = {}) {
 
   return {
     id: asset.id,
+    assetId: asset.asset_id || asset.assetId || asset.id || '',
     projectId: asset.project_id || asset.projectId || '',
     name: asset.name || asset.asset_name || asset.voice_name || '未命名资产',
     type,
@@ -89,8 +101,8 @@ function normalizePickerAsset(asset = {}) {
     category: asset.category || '',
     bgColor: '#1D1E1E',
     duration: resolveAssetDuration(asset),
-    prompt: asset.prompt || '',
-    model: asset.model || '',
+    prompt: resolveAssetPrompt(asset),
+    model: resolveAssetModel(asset),
     resolution: resolveAssetResolution(asset) || '',
     ratio: resolveAssetRatio(asset) || '',
     createdAt: asset.created_at || asset.createdAt || '',
@@ -382,6 +394,44 @@ export async function apiGetAssetDetail(assetId) {
   return response ? normalizeAssetDetail(response) : null;
 }
 
+export async function apiGetCreativeAudioDetail(audioId, assetId) {
+  if (!audioId && !assetId) return null;
+
+  const [audioResponse, assetResponse] = await Promise.all([
+    audioId ? apiRequest(`/api/creation/audios/${audioId}`) : Promise.resolve(null),
+    assetId ? apiRequest(`/api/assets/${assetId}`) : Promise.resolve(null),
+  ]);
+
+  const merged = {
+    ...(assetResponse || {}),
+    ...(audioResponse || {}),
+    id: audioResponse?.id || assetResponse?.id || audioId || assetId || '',
+    asset_id: assetResponse?.id || audioResponse?.asset_id || assetId || '',
+    asset_type: 'audio',
+    category: assetResponse?.category || 'audio',
+    name: assetResponse?.name || audioResponse?.name || audioResponse?.voice_name || '未命名配音',
+    file_url: assetResponse?.file_url || audioResponse?.audio_url || audioResponse?.url,
+    prompt: assetResponse?.prompt || audioResponse?.prompt || audioResponse?.text || '',
+    model: assetResponse?.model || audioResponse?.model || '',
+    metadata_json: {
+      ...(assetResponse?.metadata_json || {}),
+      ...(audioResponse?.metadata_json || {}),
+      voice_name: audioResponse?.voice_name || assetResponse?.metadata_json?.voice_name,
+      voice_id: audioResponse?.voice_id || assetResponse?.metadata_json?.voice_id,
+      speed: audioResponse?.speed ?? assetResponse?.metadata_json?.speed,
+      emotion: audioResponse?.emotion ?? assetResponse?.metadata_json?.emotion,
+      text: audioResponse?.text || assetResponse?.metadata_json?.text || assetResponse?.prompt || '',
+      duration: audioResponse?.duration ?? assetResponse?.metadata_json?.duration,
+    },
+    duration: audioResponse?.duration ?? assetResponse?.metadata_json?.duration,
+    created_at: audioResponse?.created_at || assetResponse?.created_at,
+    is_favorite: audioResponse?.is_favorite ?? assetResponse?.is_starred,
+    is_starred: assetResponse?.is_starred ?? audioResponse?.is_favorite,
+  };
+
+  return normalizePickerAsset(merged);
+}
+
 export async function apiGetShotDetail(shotId) {
   if (!shotId) return null;
   const response = await apiRequest(`/api/assets/${shotId}`);
@@ -495,6 +545,20 @@ export async function apiDownloadAsset(assetId, fallbackName = 'asset', options 
     method: 'GET',
   });
   triggerBlobDownload(blob, parseFileNameFromHeaders(headers, fallbackName));
+}
+
+export async function apiExtractAssetFrame(assetId, position) {
+  if (!assetId) {
+    throw new Error('缺少视频资产 ID');
+  }
+  if (!['first', 'last'].includes(position)) {
+    throw new Error('提帧位置仅支持 first 或 last');
+  }
+  const response = await apiRequest(`/api/assets/${assetId}/extract-frame`, {
+    method: 'POST',
+    body: { position },
+  });
+  return apiNormalizeAssetItem(response);
 }
 
 export async function apiDownloadByUrl(url, fileName = 'asset') {

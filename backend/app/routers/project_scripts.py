@@ -32,7 +32,7 @@ from app.services.project_script_service import (
     chat_with_project_script,
     create_script_history,
     extract_global_subjects_from_script,
-    finalize_project_script,
+    finalize_project_script_and_extract_subjects,
     get_or_create_project_script,
     get_script_history,
     list_project_script_messages,
@@ -240,13 +240,15 @@ async def preview_split_project_script(
     project = await _get_project(project_id, user, db)
     script = await get_or_create_project_script(project_id, db)
     items = await split_project_script_preview(
+        split_mode=req.split_mode,
         project=project,
         project_script=script,
         episode_count=req.episode_count,
         model=req.model,
         db=db,
     )
-    return ProjectScriptSplitPreviewResponse(items=items)
+    preview_items, split_source = items
+    return ProjectScriptSplitPreviewResponse(items=preview_items, split_source=split_source)
 
 
 @router.post("/apply-split", response_model=ProjectScriptApplySplitResponse)
@@ -275,11 +277,24 @@ async def finalize_project_script_endpoint(
 ):
     project = await _get_project(project_id, user, db)
     script = await get_or_create_project_script(project_id, db)
-    items, replaced_count, created_count, selected_episode_number, backup_history = await finalize_project_script(
+    (
+        items,
+        replaced_count,
+        created_count,
+        selected_episode_number,
+        backup_history,
+        split_source,
+        extracted_episode_count,
+        subject_created_count,
+        subject_updated_count,
+        failed_episode_numbers,
+    ) = await finalize_project_script_and_extract_subjects(
         project=project,
         project_script=script,
         episode_count=req.episode_count,
         model=req.model,
+        split_mode=req.split_mode,
+        auto_extract_subjects=req.auto_extract_subjects,
         db=db,
     )
     return ProjectScriptFinalizeResponse(
@@ -289,6 +304,11 @@ async def finalize_project_script_endpoint(
         selected_episode_number=selected_episode_number,
         backup_history_id=str(backup_history.id) if backup_history else None,
         items=items,
+        split_source=split_source,
+        extracted_episode_count=extracted_episode_count,
+        subject_created_count=subject_created_count,
+        subject_updated_count=subject_updated_count,
+        failed_episode_numbers=failed_episode_numbers,
     )
 
 

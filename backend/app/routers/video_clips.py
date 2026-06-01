@@ -24,7 +24,7 @@ from app.services.model_capabilities import (
     validate_video_request,
 )
 from app.services.video_gen import video_gen_service
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
 from app.services.visual_styles import resolve_visual_style_text
 
 router = APIRouter()
@@ -100,6 +100,7 @@ async def generate_video(
     if not key_data:
         raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
 
+    _, default_video_watermark = await get_user_onelink_watermark_defaults(user.id, db)
     api_key, base_url = key_data
 
     model = await resolve_user_model(
@@ -146,6 +147,7 @@ async def generate_video(
             category="video",
             capability_key="supports_watermark_toggle",
             requested_value=req.watermark,
+            default_value=default_video_watermark,
             stored_value=stored_gen_params.get("watermark"),
         )
     )
@@ -283,6 +285,7 @@ async def generate_video(
             "shot_number": sb.shot_number,
             "duration": video_result["duration"],
             "ratio": ratio,
+            "watermark": watermark,
             "thumbnail_url": thumbnail_url,
         },
     )

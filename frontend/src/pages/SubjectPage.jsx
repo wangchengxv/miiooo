@@ -1400,6 +1400,9 @@ function EditSubjectPanel({
   const [qualityHovered, setQualityHovered] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [selectedQuality, setSelectedQuality] = useState('');
+  const [countHovered, setCountHovered] = useState(false);
+  const [countOpen, setCountOpen] = useState(false);
+  const [selectedCount, setSelectedCount] = useState('1');
   const [genMode, setGenMode] = useState('');
   const [generatedImages, setGeneratedImages] = useState([]);
   const [viewImageUrl, setViewImageUrl] = useState(null);
@@ -1424,7 +1427,7 @@ function EditSubjectPanel({
       return;
     }
     if (!modelOptions.some((option) => option.value === selectedModel)) {
-      setSelectedModel('');
+      setSelectedModel(modelOptions[0]?.value || '');
     }
   }, [modelOptions, selectedModel]);
 
@@ -1436,11 +1439,18 @@ function EditSubjectPanel({
     () => resolveImageSelection(currentImageModel, {
       ratio: selectedRatio,
       resolution: selectedQuality,
-      count: '1',
+      count: selectedCount,
       referenceCount: 0,
     }),
-    [currentImageModel, selectedRatio, selectedQuality],
+    [currentImageModel, selectedCount, selectedRatio, selectedQuality],
   );
+
+  useEffect(() => {
+    const nextCount = imageSelection.nextCount || imageSelection.allowedCounts[0] || '1';
+    if (nextCount !== selectedCount) {
+      setSelectedCount(nextCount);
+    }
+  }, [imageSelection.allowedCounts, imageSelection.nextCount, selectedCount]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1479,7 +1489,14 @@ function EditSubjectPanel({
     outline: '1px solid #00000080', cursor: 'pointer',
     transition: 'background 100ms, border-color 100ms',
   });
-  const canGenerate = Boolean(selectedModel && selectedRatio && selectedQuality && genMode);
+  const canGenerate = Boolean(
+    selectedModel &&
+    selectedRatio &&
+    selectedQuality &&
+    selectedCount &&
+    imageSelection.allowedCounts.length &&
+    genMode,
+  );
 
   function syncSelection(resolved) {
     if (!resolved) return;
@@ -1488,6 +1505,9 @@ function EditSubjectPanel({
     }
     if (resolved.nextResolution !== selectedQuality) {
       setSelectedQuality(resolved.nextResolution || '');
+    }
+    if (resolved.nextCount && resolved.nextCount !== selectedCount) {
+      setSelectedCount(resolved.nextCount);
     }
   }
 
@@ -1506,14 +1526,14 @@ function EditSubjectPanel({
     const resolved = resolveImageSelection(nextModelOption, {
       ratio: selectedRatio,
       resolution: selectedQuality,
-      count: '1',
+      count: selectedCount,
       referenceCount: 0,
     });
     if (resolved.changed) {
       const confirmed = window.confirm(
         buildImageCapabilityCorrectionMessage(
           nextModelOption.label || nextModelOption.name || nextModelOption.value,
-          { ratio: selectedRatio, resolution: selectedQuality, count: '1' },
+          { ratio: selectedRatio, resolution: selectedQuality, count: selectedCount },
           resolved,
           resolved.reasons,
         ),
@@ -1533,14 +1553,33 @@ function EditSubjectPanel({
     const resolved = resolveImageSelection(currentImageModel, {
       ratio: nextRatio,
       resolution: selectedQuality,
-      count: '1',
+      count: selectedCount,
       referenceCount: 0,
     });
-    setSelectedRatio(resolved.nextRatio || nextRatio);
-    if (resolved.nextResolution !== selectedQuality) {
-      setSelectedQuality(resolved.nextResolution || '');
-    }
+    syncSelection(resolved);
     setRatioOpen(false);
+  }
+
+  function handleQualitySelect(nextResolution) {
+    const resolved = resolveImageSelection(currentImageModel, {
+      ratio: selectedRatio,
+      resolution: nextResolution,
+      count: selectedCount,
+      referenceCount: 0,
+    });
+    syncSelection(resolved);
+    setQualityOpen(false);
+  }
+
+  function handleCountSelect(nextCount) {
+    const resolved = resolveImageSelection(currentImageModel, {
+      ratio: selectedRatio,
+      resolution: selectedQuality,
+      count: nextCount,
+      referenceCount: 0,
+    });
+    syncSelection(resolved);
+    setCountOpen(false);
   }
 
   return (
@@ -1738,7 +1777,7 @@ function EditSubjectPanel({
                 {imageSelection.allowedResolutions.map((opt) => (
                   <div
                     key={opt}
-                    onClick={() => { setSelectedQuality(opt); setQualityOpen(false); }}
+                    onClick={() => handleQualitySelect(opt)}
                     style={{
                       padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontFamily: FONT, fontSize: '14px', lineHeight: '18px',
                       color: selectedQuality === opt ? '#2DC3E1' : '#FFFFFFCC',
@@ -1749,6 +1788,40 @@ function EditSubjectPanel({
                     onMouseLeave={(e) => { e.currentTarget.style.background = selectedQuality === opt ? 'rgba(45,195,225,0.08)' : 'transparent'; }}
                   >
                     {opt}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* count */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', position: 'relative' }}>
+            <span style={{ fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF99' }}>生成数量</span>
+            <div
+              style={{ ...selectStyle(countHovered || countOpen), border: `1px solid ${countOpen ? 'rgba(45,195,225,0.6)' : countHovered ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.08)'}` }}
+              onMouseEnter={() => setCountHovered(true)}
+              onMouseLeave={() => setCountHovered(false)}
+              onClick={() => setCountOpen((v) => !v)}
+            >
+              <span style={{ flex: 1, fontFamily: FONT, fontSize: '14px', lineHeight: '18px', color: '#FFFFFF' }}>{selectedCount}张</span>
+              <ChevronDownIcon />
+            </div>
+            {countOpen && (
+              <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 60, background: '#1D1E1E', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '8px', padding: '4px', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
+                {imageSelection.allowedCounts.map((opt) => (
+                  <div
+                    key={opt}
+                    onClick={() => handleCountSelect(opt)}
+                    style={{
+                      padding: '8px 12px', borderRadius: '6px', cursor: 'pointer', fontFamily: FONT, fontSize: '14px', lineHeight: '18px',
+                      color: selectedCount === opt ? '#2DC3E1' : '#FFFFFFCC',
+                      background: selectedCount === opt ? 'rgba(45,195,225,0.08)' : 'transparent',
+                      transition: 'background 80ms',
+                    }}
+                    onMouseEnter={(e) => { if (selectedCount !== opt) e.currentTarget.style.background = 'rgba(255,255,255,0.06)'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = selectedCount === opt ? 'rgba(45,195,225,0.08)' : 'transparent'; }}
+                  >
+                    {opt}张
                   </div>
                 ))}
               </div>
@@ -1788,21 +1861,19 @@ function EditSubjectPanel({
                   const createdImage = await apiGenerateSubjectImage(projectId, char.id, {
                     prompt: promptText,
                     model: selectedModel,
-                    ratio: selectedRatio,
-                    resolution: selectedQuality,
+                    ratio: imageSelection.nextRatio || selectedRatio,
+                    resolution: imageSelection.nextResolution || selectedQuality,
+                    count: Number(imageSelection.nextCount || selectedCount || 1),
                     generationMode: genMode,
                   });
-
-                  setGeneratedImages((prev) => [
-                    {
-                      id: createdImage.id,
-                      url: createdImage.imageUrl,
-                      settled: createdImage.isPrimary,
-                    },
-                    ...prev
-                      .filter((img) => img.id !== placeholder)
-                      .map((img) => ({ ...img, settled: createdImage.isPrimary ? false : img.settled })),
-                  ]);
+                  const refreshedImages = await apiGetSubjectImages(projectId, char.id);
+                  setGeneratedImages(
+                    refreshedImages.map((image) => ({
+                      id: image.id,
+                      url: image.imageUrl,
+                      settled: image.isPrimary,
+                    })),
+                  );
 
                   if (createdImage.isPrimary) {
                     onCoverChange?.(createdImage.imageUrl);

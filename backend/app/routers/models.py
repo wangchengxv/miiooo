@@ -9,11 +9,13 @@ from app.dependencies import get_current_user
 from app.models.provider import ApiProvider
 from app.models.user import User
 from app.models.model_config import ModelConfig
+from app.services.aiping_presets import AIPING_PROVIDER_NAME, sync_aiping_preset_models
 from app.services.model_capabilities import get_model_capabilities
 from app.services.onelink_presets import ONECLICK_PROVIDER_NAME, sync_onelink_preset_models
 from app.schemas.model_config import CreateModelRequest, UpdateModelRequest, ModelConfigResponse
 
 router = APIRouter()
+LEGACY_HIDDEN_MODEL_IDS = {"tts-1"}
 
 
 def _to_response(m: ModelConfig) -> ModelConfigResponse:
@@ -48,9 +50,21 @@ async def list_models(
         await sync_onelink_preset_models(db, user.id, onelink_provider)
         await db.commit()
 
+    aiping_provider_result = await db.execute(
+        select(ApiProvider).where(
+            ApiProvider.user_id == user.id,
+            ApiProvider.name == AIPING_PROVIDER_NAME,
+        )
+    )
+    aiping_provider = aiping_provider_result.scalar_one_or_none()
+    if aiping_provider:
+        await sync_aiping_preset_models(db, user.id, aiping_provider)
+        await db.commit()
+
     query = select(ModelConfig).where(ModelConfig.user_id == user.id)
     if category:
         query = query.where(ModelConfig.category == category)
+    query = query.where(~ModelConfig.model_id.in_(LEGACY_HIDDEN_MODEL_IDS))
     result = await db.execute(query)
     return [_to_response(m) for m in result.scalars().all()]
 
@@ -71,7 +85,21 @@ async def create_model(req: CreateModelRequest, user: User = Depends(get_current
         model_id=req.model_id,
         category=req.category,
         description=req.description,
+        is_enabled=bool(req.is_enabled if req.is_enabled is not None else True),
+        is_default=False,
     )
+
+    if req.is_default:
+        others = await db.execute(
+            select(ModelConfig).where(
+                and_(ModelConfig.user_id == user.id, ModelConfig.category == req.category, ModelConfig.is_default == True)
+            )
+        )
+        for other in others.scalars().all():
+            other.is_default = False
+        model.is_default = True
+        model.is_enabled = True
+
     db.add(model)
     await db.commit()
     await db.refresh(model)
@@ -87,17 +115,14 @@ async def update_model(model_id: str, req: UpdateModelRequest, user: User = Depe
 
     if req.is_enabled is not None:
         model.is_enabled = req.is_enabled
+        if req.is_enabled is False and req.is_default is None:
+            model.is_default = False
     if req.name is not None:
         model.name = req.name
     if req.description is not None:
         model.description = req.description
 
     if req.is_default is True:
-        await db.execute(
-            select(ModelConfig).where(
-                and_(ModelConfig.user_id == user.id, ModelConfig.category == model.category, ModelConfig.is_default == True)
-            )
-        )
         others = await db.execute(
             select(ModelConfig).where(
                 and_(ModelConfig.user_id == user.id, ModelConfig.category == model.category, ModelConfig.is_default == True)
@@ -106,6 +131,9 @@ async def update_model(model_id: str, req: UpdateModelRequest, user: User = Depe
         for other in others.scalars().all():
             other.is_default = False
         model.is_default = True
+        model.is_enabled = True
+    elif req.is_default is False:
+        model.is_default = False
 
     await db.commit()
     await db.refresh(model)

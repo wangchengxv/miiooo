@@ -17,6 +17,7 @@ def _build_image_capability(
     *,
     supported_sizes: list[str],
     supported_aspect_ratios: list[str],
+    supported_generation_modes: list[str] | None = None,
     resolution_size_map: dict[str, dict[str, str]] | None = None,
     max_reference_images: int = 1,
     max_output_images: int = 4,
@@ -31,6 +32,7 @@ def _build_image_capability(
     resolutions = list((resolution_size_map or {}).keys())
     return {
         "category": "image",
+        "supported_generation_modes": supported_generation_modes or ["reference_image"],
         "supported_sizes": supported_sizes,
         "supported_aspect_ratios": supported_aspect_ratios,
         "supported_resolutions": resolutions,
@@ -52,6 +54,7 @@ def _build_video_capability(
     supported_aspect_ratios: list[str] | None = None,
     supported_resolutions: list[str] | None = None,
     supported_durations: list[str] | None = None,
+    supported_generation_modes: list[str] | None = None,
     reference_modes: list[str] | None = None,
     max_reference_images: int = 0,
     max_reference_videos: int = 0,
@@ -62,8 +65,20 @@ def _build_video_capability(
     supports_reference_audio: bool = False,
     supports_generate_audio_toggle: bool = False,
     supports_watermark_toggle: bool = False,
+    supports_text_only: bool = False,
+    supports_reference_subjects: bool = False,
+    supports_multiframe: bool = False,
+    supports_audio_type: bool = False,
+    supports_audio_setting: bool = False,
+    supports_off_peak: bool = False,
+    supports_video_edit: bool = False,
+    supports_ratio_selection: bool | None = None,
+    supports_duration_selection: bool | None = None,
     requires_first_frame: bool = False,
     requires_reference_video: bool = False,
+    max_subjects: int = 0,
+    max_subject_images_per_subject: int = 0,
+    max_multiframe_segments: int = 0,
     notes: str | None = None,
 ) -> dict[str, Any]:
     return {
@@ -71,16 +86,33 @@ def _build_video_capability(
         "supported_aspect_ratios": supported_aspect_ratios or [],
         "supported_resolutions": supported_resolutions or [],
         "supported_durations": supported_durations or [],
+        "supported_generation_modes": supported_generation_modes or ["full"],
         "reference_modes": reference_modes or ["full"],
         "max_reference_images": max_reference_images,
         "max_reference_videos": max_reference_videos,
         "max_reference_audios": max_reference_audios,
         "max_total_attachments": max_total_attachments,
+        "max_subjects": max_subjects,
+        "max_subject_images_per_subject": max_subject_images_per_subject,
+        "max_multiframe_segments": max_multiframe_segments,
         "prompt_max_chars": prompt_max_chars,
         "supports_reference_video": supports_reference_video,
         "supports_reference_audio": supports_reference_audio,
         "supports_generate_audio_toggle": supports_generate_audio_toggle,
         "supports_watermark_toggle": supports_watermark_toggle,
+        "supports_text_only": supports_text_only,
+        "supports_reference_subjects": supports_reference_subjects,
+        "supports_multiframe": supports_multiframe,
+        "supports_audio_type": supports_audio_type,
+        "supports_audio_setting": supports_audio_setting,
+        "supports_off_peak": supports_off_peak,
+        "supports_video_edit": supports_video_edit,
+        "supports_ratio_selection": bool(supported_aspect_ratios)
+        if supports_ratio_selection is None
+        else supports_ratio_selection,
+        "supports_duration_selection": bool(supported_durations)
+        if supports_duration_selection is None
+        else supports_duration_selection,
         "requires_first_frame": requires_first_frame,
         "requires_reference_video": requires_reference_video,
         "notes": notes,
@@ -130,7 +162,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_multi_image=True,
         supports_watermark_toggle=True,
         supports_outpainting=True,
-        notes="依据模型要球求.md",
+        notes="依据《模型要求.md》整理。",
     ),
     "doubao-seedream-4.5": _build_image_capability(
         supported_sizes=["2K", "4K"],
@@ -163,7 +195,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_reference_images=True,
         supports_multi_image=True,
         supports_watermark_toggle=True,
-        notes="依据模型要球求.md；不支持原生 1K/3K",
+        notes="依据《模型要求.md》整理；不支持原生 1K 和 3K 档位。",
     ),
     "doubao-seedream-4.0": _build_image_capability(
         supported_sizes=["1K", "2K", "4K"],
@@ -206,7 +238,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_reference_images=True,
         supports_multi_image=True,
         supports_watermark_toggle=True,
-        notes="依据模型要球求.md；不支持原生 3K",
+        notes="依据《模型要求.md》整理；不支持原生 3K 档位。",
     ),
     "gpt-image-2": _build_image_capability(
         supported_sizes=["1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792"],
@@ -229,7 +261,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_watermark_toggle=False,
         supports_editing=True,
         supports_outpainting=True,
-        notes="依据模型要球求.md，并参考 OpenAI 官方 Image Generation 文档与现有服务适配",
+        notes="依据《模型要求.md》整理，并结合 OpenAI 官方 Image Generation 文档与现有服务适配收口。",
     ),
     "gemini-3.1-flash-image-preview": _build_image_capability(
         supported_sizes=["1K", "2K", "4K"],
@@ -241,7 +273,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_multi_image=True,
         supports_watermark_toggle=False,
         supports_editing=True,
-        notes="依据模型要球求.md，并参考 Google Gemini 官方 image generation 文档收口",
+        notes="依据《模型要求.md》整理，并结合 Google Gemini 官方 image generation 文档收口。",
     ),
     "nano-banana-2-pro": _build_image_capability(
         supported_sizes=["0.5K", "1K", "2K", "4K"],
@@ -253,7 +285,7 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_multi_image=True,
         supports_watermark_toggle=False,
         supports_editing=True,
-        notes="依据模型要球求.md，并参考 Google Gemini 官方 image generation 文档",
+        notes="依据《模型要求.md》整理，并结合 Google Gemini 官方 image generation 文档。",
     ),
     "nano-banana-2": _build_image_capability(
         supported_sizes=["0.5K", "1K", "2K", "4K"],
@@ -265,11 +297,12 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_multi_image=True,
         supports_watermark_toggle=False,
         supports_editing=True,
-        notes="依据模型要球求.md，并参考 Google Gemini 官方 image generation 文档",
+        notes="依据《模型要求.md》整理，并结合 Google Gemini 官方 image generation 文档。",
     ),
-    "image-viduq2": _build_image_capability(
+    "image-vidu-q2": _build_image_capability(
         supported_sizes=["1080p", "2K", "4K"],
         supported_aspect_ratios=COMMON_IMAGE_RATIOS,
+        supported_generation_modes=["reference_image"],
         max_reference_images=7,
         max_output_images=4,
         max_total_images=11,
@@ -277,31 +310,55 @@ IMAGE_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         supports_multi_image=True,
         supports_watermark_toggle=False,
         supports_editing=True,
-        notes="依据模型要球求.md",
+        notes="依据《模型要求.md》整理。",
     ),
-    "kling-v3-image": _build_image_capability(
-        supported_sizes=["1K", "2K"],
-        supported_aspect_ratios=["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"],
+    "image-kling-v3": _build_image_capability(
+        supported_sizes=["1K"],
+        supported_aspect_ratios=COMMON_IMAGE_RATIOS,
+        resolution_size_map={
+            "1K": {
+                "1:1": "1K",
+                "4:3": "1K",
+                "3:4": "1K",
+                "16:9": "1K",
+                "9:16": "1K",
+                "3:2": "1K",
+                "2:3": "1K",
+                "21:9": "1K",
+            }
+        },
         max_reference_images=4,
         max_output_images=4,
-        max_total_images=8,
+        max_total_images=5,
         supports_reference_images=True,
         supports_multi_image=True,
         supports_watermark_toggle=False,
-        supports_editing=True,
-        notes="依据模型要球求.md",
+        notes="依据 OneLinkAI Kling 图像兼容文档；当前统一使用真实模型名 image-kling-v3；无参考图时走 /kling/v1/images/generations，2 至 4 张参考图时走 /kling/v1/images/multi-image2image；页面按模型能力自动收敛输入。",
     ),
-    "kling-v3-omni-image": _build_image_capability(
-        supported_sizes=["1K", "2K", "4K"],
-        supported_aspect_ratios=["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"],
-        max_reference_images=10,
-        max_output_images=4,
-        max_total_images=14,
+    "image-kling-v3-omni": _build_image_capability(
+        supported_sizes=["1K"],
+        supported_aspect_ratios=COMMON_IMAGE_RATIOS + ["auto"],
+        resolution_size_map={
+            "1K": {
+                "1:1": "1K",
+                "4:3": "1K",
+                "3:4": "1K",
+                "16:9": "1K",
+                "9:16": "1K",
+                "3:2": "1K",
+                "2:3": "1K",
+                "21:9": "1K",
+                "auto": "1K",
+            }
+        },
+        max_reference_images=1,
+        max_output_images=1,
+        max_total_images=2,
         supports_reference_images=True,
-        supports_multi_image=True,
+        supports_multi_image=False,
         supports_watermark_toggle=False,
         supports_editing=True,
-        notes="依据模型要球求.md",
+        notes="依据 OneLinkAI Kling 图像 Omni 兼容文档；当前统一使用真实模型名 image-kling-v3-omni；走 /kling/v1/images/omni-image；页面仅取首张参考图作为主输入。",
     ),
 }
 
@@ -311,7 +368,7 @@ SEEDANCE_2_REFERENCE_MODES = ["full", "video_ref", "first_frame", "last_frame"]
 SEEDANCE_2_NOTES = (
     "依据《Doubao Seedance 2.0 系列教程》；"
     "full 对应官网式多模态可选参考，首帧、尾帧、参考视频、参考音频都可按需提供；"
-    "当前产品侧已接入图片/视频/音频参考与有声视频开关"
+    "当前产品侧已接入图片、视频、音频参考与有声视频开关。"
 )
 SEEDANCE_2_CAPABILITIES = _build_video_capability(
     supported_aspect_ratios=SEEDANCE_2_SUPPORTED_RATIOS,
@@ -345,20 +402,119 @@ SEEDANCE_2_FAST_CAPABILITIES = _build_video_capability(
     supports_watermark_toggle=True,
     notes=SEEDANCE_2_NOTES,
 )
+KLING_V3_VIDEO_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=COMMON_VIDEO_RATIOS,
+    supported_resolutions=[],
+    supported_durations=["5"],
+    supported_generation_modes=["text_to_video", "first_frame", "reference_subjects"],
+    reference_modes=["full", "first_frame"],
+    max_reference_images=4,
+    max_total_attachments=4,
+    prompt_max_chars=2500,
+    supports_generate_audio_toggle=True,
+    notes="依据 OneLinkAI Kling 视频兼容文档；当前统一使用真实模型名 video-kling-v3；纯提示词走 /kling/v1/videos/text2video，单图参考走 /kling/v1/videos/image2video，多图参考走 /kling/v1/videos/multi-image2video。",
+)
+KLING_OMNI_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=[],
+    supported_resolutions=[],
+    supported_durations=["5"],
+    supported_generation_modes=["video_ref"],
+    reference_modes=["video_ref"],
+    max_reference_images=0,
+    max_reference_videos=1,
+    max_total_attachments=1,
+    prompt_max_chars=2500,
+    supports_reference_video=True,
+    requires_reference_video=True,
+    notes="依据 OneLinkAI Kling 视频 Omni 兼容文档；当前统一使用真实模型名 video-kling-v3-omni；走 /kling/v1/videos/omni-video；需要 1 段参考视频。",
+)
+
+VIDU_Q3_PRO_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=["16:9", "9:16", "4:3", "3:4", "1:1"],
+    supported_resolutions=["540P", "720P", "1080P"],
+    supported_durations=[str(value) for value in range(1, 17)],
+    supported_generation_modes=["text_to_video", "first_frame", "start_end"],
+    reference_modes=["first_frame", "video_ref"],
+    max_reference_images=2,
+    max_total_attachments=2,
+    prompt_max_chars=5000,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    supports_text_only=True,
+    supports_audio_type=False,
+    supports_off_peak=True,
+    notes="依据 Vidu Q3 文生视频、图生视频、首尾帧文档；当前支持文生、首帧图生与首尾帧模式。",
+)
+VIDU_Q3_TURBO_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=["16:9", "9:16", "4:3", "3:4", "1:1"],
+    supported_resolutions=["540P", "720P", "1080P"],
+    supported_durations=[str(value) for value in range(1, 17)],
+    supported_generation_modes=["text_to_video", "first_frame", "start_end"],
+    reference_modes=["first_frame", "video_ref"],
+    max_reference_images=2,
+    max_total_attachments=2,
+    prompt_max_chars=5000,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    supports_text_only=True,
+    supports_audio_type=False,
+    supports_off_peak=True,
+    notes="依据 Vidu Q3 Turbo 文生视频、图生视频、首尾帧文档；当前能力与 Q3 Pro 口径接近，但更强调生成速度。",
+)
+VIDU_Q3_PRO_FAST_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=["16:9", "9:16", "4:3", "3:4", "1:1"],
+    supported_resolutions=["720P", "1080P"],
+    supported_durations=[str(value) for value in range(1, 17)],
+    supported_generation_modes=["first_frame", "start_end"],
+    reference_modes=["first_frame", "video_ref"],
+    max_reference_images=2,
+    max_total_attachments=2,
+    prompt_max_chars=5000,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    supports_text_only=False,
+    supports_audio_type=False,
+    supports_off_peak=True,
+    notes="依据 Vidu 图生视频文档；当前按 OneLinkAI 新代际图生/首尾帧模型口径接入。",
+)
+VIDU_Q3_MIX_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=["16:9", "9:16", "1:1"],
+    supported_resolutions=["720P", "1080P"],
+    supported_durations=[str(value) for value in range(3, 17)],
+    supported_generation_modes=["reference_subjects"],
+    reference_modes=["full"],
+    max_reference_images=7,
+    max_total_attachments=7,
+    prompt_max_chars=2000,
+    supports_generate_audio_toggle=True,
+    supports_watermark_toggle=True,
+    supports_text_only=False,
+    supports_reference_subjects=True,
+    max_subjects=7,
+    max_subject_images_per_subject=3,
+    notes="依据 Vidu 参考生视频文档（非主体调用）；当前通过多张图片参考生成主体一致视频。",
+)
+VIDU_Q2_MULTIFRAME_CAPABILITIES = _build_video_capability(
+    supported_aspect_ratios=["16:9"],
+    supported_resolutions=["540P", "720P", "1080P"],
+    supported_durations=["2", "3", "4", "5", "6", "7"],
+    supported_generation_modes=["multiframe"],
+    reference_modes=["full"],
+    max_reference_images=10,
+    max_total_attachments=10,
+    prompt_max_chars=5000,
+    supports_text_only=False,
+    supports_multiframe=True,
+    supports_watermark_toggle=True,
+    requires_first_frame=True,
+    max_multiframe_segments=9,
+    notes="依据 Vidu 智能多帧文档；使用首帧图加多段关键帧配置生成视频。",
+)
 
 VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
-    "video-viduq3-pro": _build_video_capability(
-        supported_aspect_ratios=[],
-        supported_resolutions=["540P", "720P", "1080P"],
-        supported_durations=[str(value) for value in range(1, 17)],
-        reference_modes=["first_frame", "video_ref"],
-        max_reference_images=2,
-        max_total_attachments=2,
-        prompt_max_chars=2500,
-        supports_watermark_toggle=True,
-        requires_first_frame=True,
-        notes="依据阿里云百炼 Vidu 图生/首尾帧 API 文档；当前接入链路仅覆盖单首帧与首尾帧模式",
-    ),
+    "video-viduq3-pro": VIDU_Q3_PRO_CAPABILITIES,
+    "video-vidu-q2": VIDU_Q2_MULTIFRAME_CAPABILITIES,
+    "vidu-q2-turbo": VIDU_Q2_MULTIFRAME_CAPABILITIES,
     "doubao-seedance-2.0": SEEDANCE_2_CAPABILITIES,
     "doubao-seedance-2.0-fast-v1": SEEDANCE_2_FAST_CAPABILITIES,
     "doubao-seedance-2.0": SEEDANCE_2_CAPABILITIES,
@@ -366,36 +522,57 @@ VIDEO_MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
     "doubao-seedance-2.0-260128": SEEDANCE_2_CAPABILITIES,
     "doubao-seedance-2.0-fast-260128": SEEDANCE_2_FAST_CAPABILITIES,
     "happyhorse-1.0-t2v": _build_video_capability(
-        supported_aspect_ratios=["16:9", "9:16", "1:1", "4:3", "3:4"],
+        supported_aspect_ratios=["16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4"],
         supported_resolutions=["720P", "1080P"],
         supported_durations=[str(value) for value in range(3, 16)],
+        supported_generation_modes=["text_to_video"],
         reference_modes=["full"],
         max_reference_images=0,
-        notes="依据阿里云百炼 HappyHorse 文生视频 API 文档",
+        supports_text_only=True,
+        notes="依据 HappyHorse 文生视频文档；走 OneLinkAI /happyhorse/v1/services/aigc/video-generation/video-synthesis。",
     ),
-    "video-kling-v3": _build_video_capability(
-        supported_aspect_ratios=COMMON_VIDEO_RATIOS,
-        supported_resolutions=[],
+    "happyhorse-1.0-i2v": _build_video_capability(
+        supported_aspect_ratios=[],
+        supported_resolutions=["720P", "1080P"],
         supported_durations=[str(value) for value in range(3, 16)],
-        reference_modes=["full"],
-        max_reference_images=0,
-        prompt_max_chars=2500,
-        supports_generate_audio_toggle=True,
-        notes="依据阿里云百炼可灵视频生成 API 文档；当前接入链路为文生视频，不承接额外参考素材",
-    ),
-    "video-kling-v3-omni": _build_video_capability(
-        supported_aspect_ratios=COMMON_VIDEO_RATIOS,
-        supported_resolutions=[],
-        supported_durations=[str(value) for value in range(3, 16)],
-        reference_modes=["video_ref"],
-        max_reference_images=0,
-        max_reference_videos=1,
+        supported_generation_modes=["first_frame"],
+        reference_modes=["first_frame"],
+        max_reference_images=1,
         max_total_attachments=1,
-        prompt_max_chars=2500,
-        supports_reference_video=True,
-        requires_reference_video=True,
-        notes="依据阿里云百炼可灵视频生成 API 文档；当前接入链路要求 1 段参考视频，官方时长上限为 10 秒",
+        requires_first_frame=True,
+        supports_ratio_selection=False,
+        notes="依据 HappyHorse 图生视频文档；输入 1 张首帧图，输出比例跟随输入图片近似一致。",
     ),
+    "happyhorse-1.0-r2v": _build_video_capability(
+        supported_aspect_ratios=["16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4"],
+        supported_resolutions=["720P", "1080P"],
+        supported_durations=[str(value) for value in range(3, 16)],
+        supported_generation_modes=["reference_subjects"],
+        reference_modes=["full"],
+        max_reference_images=9,
+        max_total_attachments=9,
+        supports_reference_subjects=True,
+        notes="依据 HappyHorse 参考生视频文档；支持 1-9 张参考图，提示词可通过 [Image n] 指代参考图。",
+    ),
+    "happyhorse-1.0-video-edit": _build_video_capability(
+        supported_aspect_ratios=[],
+        supported_resolutions=["720P", "1080P"],
+        supported_durations=[],
+        supported_generation_modes=["video_edit"],
+        reference_modes=["video_ref"],
+        max_reference_images=5,
+        max_reference_videos=1,
+        max_total_attachments=6,
+        supports_reference_video=True,
+        supports_audio_setting=True,
+        supports_video_edit=True,
+        supports_ratio_selection=False,
+        supports_duration_selection=False,
+        requires_reference_video=True,
+        notes="依据 HappyHorse 视频编辑文档；需要 1 段待编辑视频，可选 0-5 张参考图，并支持 audio_setting=auto/origin。",
+    ),
+    "video-kling-v3": KLING_V3_VIDEO_CAPABILITIES,
+    "video-kling-v3-omni": KLING_OMNI_CAPABILITIES,
 }
 
 DEFAULT_IMAGE_CAPABILITIES = _build_image_capability(
@@ -411,7 +588,7 @@ DEFAULT_IMAGE_CAPABILITIES = _build_image_capability(
     supports_reference_images=True,
     supports_multi_image=True,
     supports_watermark_toggle=False,
-    notes="默认图片能力兜底",
+    notes="默认图片能力兜底。",
 )
 
 DEFAULT_VIDEO_CAPABILITIES = _build_video_capability(
@@ -420,7 +597,7 @@ DEFAULT_VIDEO_CAPABILITIES = _build_video_capability(
     supported_durations=["5"],
     reference_modes=["full"],
     max_reference_images=0,
-    notes="默认视频能力兜底",
+    notes="默认视频能力兜底。",
 )
 
 
@@ -482,7 +659,35 @@ def _collect_video_reference_counts(
 
 
 def normalize_model_id(model_id: str | None) -> str:
-    return (model_id or "").strip().lower()
+    normalized = (model_id or "").strip().lower()
+    if normalized in {"video-kling-v3", "video-kling-v3-omni", "image-kling-v3", "image-kling-v3-omni"}:
+        return normalized
+    if normalized in {"kling-v2-6", "kling-v1", "kling-v1-6", "kling-v3"}:
+        return "video-kling-v3"
+    if normalized in {"kling-video-o1", "kling-v3-omni"}:
+        return "video-kling-v3-omni"
+    if normalized in {"kling-v2-1", "kling-v2", "kling-v3-image"}:
+        return "image-kling-v3"
+    if normalized in {"kling-image-o1", "kling-v3-omni-image"}:
+        return "image-kling-v3-omni"
+    if normalized in {
+        "video-viduq3-pro",
+        "video-vidu-q2",
+        "vidu-q2-turbo",
+        "image-vidu-q2",
+    }:
+        return normalized
+    if normalized.startswith("viduq3"):
+        return "video-viduq3-pro"
+    if (
+        normalized.startswith("image-vidu") and normalized.endswith("q2")
+    ) or normalized.endswith("-turbo-image"):
+        return "image-vidu-q2"
+    if normalized.startswith("vidu" "q2"):
+        if "turbo" in normalized and "image" not in normalized:
+            return "vidu-q2-turbo"
+        return "video-vidu-q2"
+    return normalized
 
 
 def get_model_capabilities(model_id: str | None, category: str) -> dict[str, Any]:
@@ -532,6 +737,7 @@ def resolve_optional_model_toggle(
     category: str,
     capability_key: str,
     requested_value: bool | None,
+    default_value: Any = None,
     stored_value: Any = None,
 ) -> bool | None:
     if requested_value is not None:
@@ -540,6 +746,9 @@ def resolve_optional_model_toggle(
     capabilities = get_model_capabilities(model_id, category)
     if not capabilities.get(capability_key, False):
         return None
+
+    if isinstance(default_value, bool):
+        return default_value
 
     return stored_value if isinstance(stored_value, bool) else None
 
@@ -734,18 +943,24 @@ def validate_video_request(
     ratio: str | None,
     resolution: str | None,
     duration: float | int | str | None,
+    generation_mode: str | None = None,
     reference_mode: str | None = None,
     first_frame_url: str | None = None,
     last_frame_url: str | None = None,
     reference_video_url: str | None = None,
     reference_audio_url: str | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    subjects: list[dict[str, Any]] | None = None,
+    multiframe_segments: list[dict[str, Any]] | None = None,
     first_frame_asset_id: str | None = None,
     last_frame_asset_id: str | None = None,
     reference_video_asset_id: str | None = None,
     reference_audio_asset_id: str | None = None,
     reference_image_asset_ids: list[str] | None = None,
     generate_audio: bool | None = None,
+    audio_type: str | None = None,
+    audio_setting: str | None = None,
+    off_peak: bool | None = None,
     watermark: bool | None = None,
 ) -> dict[str, Any]:
     capabilities = get_model_capabilities(model, "video")
@@ -753,6 +968,7 @@ def validate_video_request(
     normalized_resolution = _normalize_video_resolution(resolution)
     duration_value = str(int(duration)) if isinstance(duration, (int, float)) else (str(duration).strip() if duration is not None else None)
     mode = (reference_mode or "full").strip() or "full"
+    normalized_generation_mode = (generation_mode or "").strip() or None
 
     supported_ratios = capabilities.get("supported_aspect_ratios") or []
     if normalized_ratio and supported_ratios and normalized_ratio not in supported_ratios:
@@ -775,6 +991,37 @@ def validate_video_request(
     if mode not in reference_modes:
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持 {mode} 参考模式")
 
+    reference_counts = _collect_video_reference_counts(
+        attachments=attachments,
+        first_frame_url=first_frame_url,
+        last_frame_url=last_frame_url,
+        reference_video_url=reference_video_url,
+        reference_audio_url=reference_audio_url,
+        first_frame_asset_id=first_frame_asset_id,
+        last_frame_asset_id=last_frame_asset_id,
+        reference_video_asset_id=reference_video_asset_id,
+        reference_audio_asset_id=reference_audio_asset_id,
+        reference_image_asset_ids=reference_image_asset_ids,
+    )
+
+    supported_generation_modes = capabilities.get("supported_generation_modes") or []
+    if supported_generation_modes:
+        if not normalized_generation_mode:
+            if "video_edit" in supported_generation_modes and reference_video_url:
+                normalized_generation_mode = "video_edit"
+            elif normalize_model_id(model) in {"video-vidu-q2", "vidu-q2-turbo"}:
+                normalized_generation_mode = "multiframe"
+            elif "reference_subjects" in supported_generation_modes and (reference_image_asset_ids or reference_counts.get("image", 0) > 0):
+                normalized_generation_mode = "reference_subjects"
+            elif first_frame_url and last_frame_url:
+                normalized_generation_mode = "start_end"
+            elif first_frame_url:
+                normalized_generation_mode = "first_frame"
+            else:
+                normalized_generation_mode = "text_to_video"
+        if normalized_generation_mode not in supported_generation_modes:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 不支持 {normalized_generation_mode} 模式")
+
     # 只有模型能力显式要求首帧时，才做首帧必填校验；`full` 本身不强制依赖首帧/尾帧。
     if capabilities.get("requires_first_frame") and not (first_frame_url or (mode == "video_ref" and last_frame_url)):
         raise HTTPException(status_code=400, detail=f"模型 {model} 需要首帧参考图")
@@ -793,26 +1040,26 @@ def validate_video_request(
     if reference_audio_url and not capabilities.get("supports_reference_audio", False):
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持参考音频")
 
+    if audio_type and not capabilities.get("supports_audio_type", False):
+        raise HTTPException(status_code=400, detail=f"模型 {model} 不支持音频类型拆分")
+
+    normalized_audio_setting = str(audio_setting or "").strip().lower() or None
+    if normalized_audio_setting and not capabilities.get("supports_audio_setting", False):
+        raise HTTPException(status_code=400, detail=f"模型 {model} 不支持音频设置")
+    if normalized_audio_setting and normalized_audio_setting not in {"auto", "origin"}:
+        raise HTTPException(status_code=400, detail="audio_setting 仅支持 auto 或 origin")
+
     if generate_audio is not None and not capabilities.get("supports_generate_audio_toggle", False):
         default_generate_audio = generate_audio is True
         if default_generate_audio is False:
             raise HTTPException(status_code=400, detail=f"模型 {model} 不支持音频开关")
 
+    if off_peak is True and not capabilities.get("supports_off_peak", False):
+        raise HTTPException(status_code=400, detail=f"模型 {model} 不支持错峰生成")
+
     if watermark is False and not capabilities.get("supports_watermark_toggle", False):
         raise HTTPException(status_code=400, detail=f"模型 {model} 不支持自定义水印开关")
 
-    reference_counts = _collect_video_reference_counts(
-        attachments=attachments,
-        first_frame_url=first_frame_url,
-        last_frame_url=last_frame_url,
-        reference_video_url=reference_video_url,
-        reference_audio_url=reference_audio_url,
-        first_frame_asset_id=first_frame_asset_id,
-        last_frame_asset_id=last_frame_asset_id,
-        reference_video_asset_id=reference_video_asset_id,
-        reference_audio_asset_id=reference_audio_asset_id,
-        reference_image_asset_ids=reference_image_asset_ids,
-    )
     max_reference_images = int(capabilities.get("max_reference_images") or 0)
     max_reference_videos = int(capabilities.get("max_reference_videos") or 0)
     max_reference_audios = int(capabilities.get("max_reference_audios") or 0)
@@ -833,12 +1080,57 @@ def validate_video_request(
             detail=f"模型 {model} 的参考素材总数不能超过 {max_total_attachments}",
         )
 
+    normalized_subjects = [item for item in (subjects or []) if isinstance(item, dict)]
+    normalized_multiframe_segments = [
+        item for item in (multiframe_segments or []) if isinstance(item, dict)
+    ]
+
+    if normalized_generation_mode == "text_to_video" and reference_counts["total"] > 0:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的文生视频模式不支持额外参考素材")
+    if normalized_generation_mode == "first_frame" and not first_frame_url:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的首帧参考模式需要首帧图片")
+    if normalized_generation_mode == "first_frame" and reference_counts["video"] > 0:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的首帧参考模式不支持视频参考")
+    if normalized_generation_mode == "first_frame" and reference_counts["audio"] > 0:
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的首帧参考模式不支持音频参考")
+    if normalized_generation_mode == "start_end" and not (first_frame_url and last_frame_url):
+        raise HTTPException(status_code=400, detail=f"模型 {model} 的首尾帧模式需要同时提供首帧和尾帧")
+    if normalized_generation_mode == "reference_subjects":
+        if not capabilities.get("supports_reference_subjects", False):
+            raise HTTPException(status_code=400, detail=f"模型 {model} 不支持主体参考模式")
+        if not normalized_subjects and reference_counts["image"] <= 0:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的主体参考模式至少需要 1 张参考图")
+        max_subjects = int(capabilities.get("max_subjects") or 0)
+        if max_subjects and len(normalized_subjects) > max_subjects:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 最多支持 {max_subjects} 个主体")
+    if normalized_generation_mode == "multiframe":
+        if not capabilities.get("supports_multiframe", False):
+            raise HTTPException(status_code=400, detail=f"模型 {model} 不支持智能多帧")
+        if not first_frame_url:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的智能多帧模式需要起始图")
+        if len(normalized_multiframe_segments) < 2:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的智能多帧模式至少需要 2 个关键帧")
+        max_multiframe_segments = int(capabilities.get("max_multiframe_segments") or 0)
+        if max_multiframe_segments and len(normalized_multiframe_segments) > max_multiframe_segments:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的关键帧数量不能超过 {max_multiframe_segments}")
+    if normalized_generation_mode == "video_edit":
+        if not capabilities.get("supports_video_edit", False):
+            raise HTTPException(status_code=400, detail=f"模型 {model} 不支持视频编辑")
+        if not reference_video_url:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的视频编辑模式需要待编辑视频")
+        if first_frame_url or last_frame_url:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的视频编辑模式不支持首尾帧字段")
+        if reference_counts["audio"] > 0:
+            raise HTTPException(status_code=400, detail=f"模型 {model} 的视频编辑模式不支持音频参考")
+
     return {
         "model": model,
         "capabilities": capabilities,
         "ratio": normalized_ratio,
         "resolution": normalized_resolution,
         "duration": duration_value,
+        "generation_mode": normalized_generation_mode,
         "reference_mode": mode,
         "reference_counts": reference_counts,
+        "audio_setting": normalized_audio_setting,
     }

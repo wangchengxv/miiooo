@@ -1,0 +1,57 @@
+name: Deploy Backend
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要部署的分支或标签"
+        required: true
+        default: "main"
+
+jobs:
+  deploy:
+    name: Manual Backend Deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          DEPLOY_REF: ${{ github.event.inputs.ref }}
+          BACKEND_DEPLOY_PATH: ${{ secrets.BACKEND_DEPLOY_PATH }}
+          BACKEND_RESTART_COMMAND: ${{ secrets.BACKEND_RESTART_COMMAND }}
+        with:
+          host: ${{ secrets.BACKEND_HOST }}
+          username: ${{ secrets.BACKEND_USER }}
+          key: ${{ secrets.BACKEND_SSH_KEY }}
+          port: 22
+          envs: DEPLOY_REF,BACKEND_DEPLOY_PATH,BACKEND_RESTART_COMMAND
+          script: |
+            set -e
+
+            if [ -z "$BACKEND_DEPLOY_PATH" ]; then
+              echo "BACKEND_DEPLOY_PATH 未配置"
+              exit 1
+            fi
+
+            cd "$BACKEND_DEPLOY_PATH"
+            git fetch --all --prune
+            git checkout "$DEPLOY_REF"
+            git pull origin "$DEPLOY_REF"
+
+            if [ ! -d ".venv" ]; then
+              python3 -m venv .venv
+            fi
+
+            . .venv/bin/activate
+            python -m pip install --upgrade pip
+            pip install -r requirements.txt
+            alembic upgrade head
+
+            if [ -n "$BACKEND_RESTART_COMMAND" ]; then
+              eval "$BACKEND_RESTART_COMMAND"
+            else
+              echo "BACKEND_RESTART_COMMAND 未配置，请在服务器上手动重启后端进程。"
+            fi

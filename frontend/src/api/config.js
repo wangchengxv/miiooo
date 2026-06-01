@@ -14,6 +14,8 @@ const TAB_TO_CATEGORY = {
   配音模型: 'voice',
 }
 const ONELINK_PROVIDER_NAME = 'OneLinkAI'
+const AIPING_PROVIDER_NAME = 'AI Ping'
+const AIPING_DEFAULT_BASE_URL = 'https://aiping.cn/api'
 
 function createEmptyModelsByTab() {
   return Object.fromEntries(MODEL_TABS.map((tab) => [tab, []]))
@@ -31,6 +33,12 @@ function isOnelinkProvider(provider) {
   const providerType = String(provider?.provider_type || '').toLowerCase()
   const name = String(provider?.name || '').toLowerCase()
   return providerType === 'onelink' || providerType === 'onelinkai' || name === ONELINK_PROVIDER_NAME.toLowerCase()
+}
+
+function isAipingProvider(provider) {
+  const providerType = String(provider?.provider_type || '').toLowerCase()
+  const name = String(provider?.name || '').toLowerCase()
+  return providerType === 'aiping' || name === AIPING_PROVIDER_NAME.toLowerCase()
 }
 
 function formatDateLabel(value) {
@@ -89,6 +97,8 @@ function normalizeProvider(provider, modelsByProviderId) {
     createdDate: formatDateLabel(provider.created_at),
     isConnected: Boolean(provider.is_connected),
     lastTestedAt: provider.last_tested_at || null,
+    defaultImageWatermark: Boolean(provider.default_image_watermark),
+    defaultVideoWatermark: Boolean(provider.default_video_watermark),
   }
 }
 
@@ -118,18 +128,24 @@ async function fetchProvidersAndModels() {
 
 function mapConfigResponse({ providers, modelsByProviderId }) {
   const onelinkProvider = providers.find(isOnelinkProvider) || null
+  const aipingProvider = providers.find(isAipingProvider) || null
   const customProviders = providers
-    .filter((provider) => !isOnelinkProvider(provider))
+    .filter((provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider))
     .map((provider) => normalizeProvider(provider, modelsByProviderId))
 
   const onelinkModelsByTab = onelinkProvider
     ? groupModelsByTab(modelsByProviderId.get(onelinkProvider.id) || [])
     : createEmptyModelsByTab()
+  const aipingModelsByTab = aipingProvider
+    ? groupModelsByTab(modelsByProviderId.get(aipingProvider.id) || [])
+    : createEmptyModelsByTab()
 
   return {
-    mainConfigured: Boolean(onelinkProvider || customProviders.length),
+    mainConfigured: Boolean(onelinkProvider || aipingProvider || customProviders.length),
     onelinkProviderId: onelinkProvider?.id || null,
     onelinkEnabled: Boolean(onelinkProvider?.is_enabled),
+    onelinkImageWatermarkEnabled: Boolean(onelinkProvider?.default_image_watermark),
+    onelinkVideoWatermarkEnabled: Boolean(onelinkProvider?.default_video_watermark),
     onelinkApiKey: onelinkProvider?.api_key_masked || '',
     onelinkApiKeyMasked: onelinkProvider?.api_key_masked || '',
     onelinkModelsByTab,
@@ -138,6 +154,17 @@ function mapConfigResponse({ providers, modelsByProviderId }) {
     onelinkCreatedDate: formatDateLabel(onelinkProvider?.created_at),
     onelinkIsConnected: Boolean(onelinkProvider?.is_connected),
     onelinkLastTestedAt: onelinkProvider?.last_tested_at || null,
+    aipingProviderId: aipingProvider?.id || null,
+    aipingEnabled: Boolean(aipingProvider?.is_enabled),
+    aipingApiKey: aipingProvider?.api_key_masked || '',
+    aipingApiKeyMasked: aipingProvider?.api_key_masked || '',
+    aipingBaseUrl: aipingProvider?.base_url || AIPING_DEFAULT_BASE_URL,
+    aipingModelsByTab,
+    aipingModelCount: countModels(aipingModelsByTab),
+    aipingCreatedAt: aipingProvider?.created_at || '',
+    aipingCreatedDate: formatDateLabel(aipingProvider?.created_at),
+    aipingIsConnected: Boolean(aipingProvider?.is_connected),
+    aipingLastTestedAt: aipingProvider?.last_tested_at || null,
     customProviders,
   }
 }
@@ -149,6 +176,8 @@ function buildModelPayload(providerId, tab, model) {
     model_id: model.modelId?.trim() || model.identifier?.trim() || model.name?.trim(),
     category: TAB_TO_CATEGORY[tab],
     description: model.description?.trim() || '',
+    is_enabled: Boolean(model.enabled),
+    is_default: Boolean(model.isDefault),
   }
 }
 
@@ -162,7 +191,7 @@ function flattenModels(modelsByTab) {
   )
 }
 
-async function syncProviderModels(providerId, localModelsByTab, remoteModels) {
+async function syncProviderModels(providerId, localModelsByTab, remoteModels, options = {}) {
   const localModels = flattenModels(localModelsByTab)
   const remoteMap = new Map((remoteModels || []).map((model) => [model.id, model]))
   const localRemoteIds = new Set(
@@ -170,12 +199,15 @@ async function syncProviderModels(providerId, localModelsByTab, remoteModels) {
       .map((model) => model.id)
       .filter((id) => remoteMap.has(id)),
   )
+  const skipRemoteDeletion = Boolean(options.skipRemoteDeletionWhenLocalEmpty) && localModels.length === 0
 
-  for (const remoteModel of remoteModels || []) {
-    if (!localRemoteIds.has(remoteModel.id)) {
-      await apiRequest(`/api/models/${remoteModel.id}`, {
-        method: 'DELETE',
-      })
+  if (!skipRemoteDeletion) {
+    for (const remoteModel of remoteModels || []) {
+      if (!localRemoteIds.has(remoteModel.id)) {
+        await apiRequest(`/api/models/${remoteModel.id}`, {
+          method: 'DELETE',
+        })
+      }
     }
   }
 
@@ -192,10 +224,12 @@ async function syncProviderModels(providerId, localModelsByTab, remoteModels) {
     const nextName = localModel.name?.trim() || remoteModel.name
     const nextDescription = localModel.description?.trim() || ''
     const nextEnabled = Boolean(localModel.enabled)
+    const nextDefault = Boolean(localModel.isDefault)
     const shouldUpdate =
       nextName !== (remoteModel.name || '') ||
       nextDescription !== (remoteModel.description || '') ||
-      nextEnabled !== Boolean(remoteModel.is_enabled)
+      nextEnabled !== Boolean(remoteModel.is_enabled) ||
+      nextDefault !== Boolean(remoteModel.is_default)
 
     if (!shouldUpdate) continue
 
@@ -205,6 +239,7 @@ async function syncProviderModels(providerId, localModelsByTab, remoteModels) {
         name: nextName,
         description: nextDescription,
         is_enabled: nextEnabled,
+        is_default: nextDefault,
       },
     })
   }
@@ -251,6 +286,65 @@ async function ensureOnelinkProvider(state, remoteOnelinkProvider) {
   }
 
   return remoteOnelinkProvider
+}
+
+async function ensureAipingProvider(state, remoteAipingProvider) {
+  const hasLocalModels = countModels(state?.aipingModelsByTab) > 0
+  const candidateApiKey = String(state?.aipingApiKey || '').trim()
+  const candidateBaseUrl = String(state?.aipingBaseUrl || '').trim() || AIPING_DEFAULT_BASE_URL
+  const shouldKeepAiping = Boolean(
+    remoteAipingProvider ||
+    candidateApiKey ||
+    hasLocalModels ||
+    state?.aipingEnabled,
+  )
+
+  if (!shouldKeepAiping) return null
+
+  const shouldRunAipingSetup =
+    !remoteAipingProvider ||
+    (candidateApiKey &&
+      !isMaskedApiKey(candidateApiKey) &&
+      candidateApiKey !== remoteAipingProvider.api_key_masked)
+
+  if (shouldRunAipingSetup) {
+    if (!candidateApiKey) {
+      throw new Error('请先输入 AI Ping API Key')
+    }
+
+    const response = await apiRequest('/api/providers/aiping-setup', {
+      method: 'POST',
+      body: {
+        api_key: candidateApiKey,
+      },
+    })
+
+    return response?.provider || null
+  }
+
+  const updatePayload = {}
+  if (candidateBaseUrl !== (remoteAipingProvider.base_url || '')) {
+    updatePayload.base_url = candidateBaseUrl
+  }
+  if (Boolean(state?.aipingEnabled) !== Boolean(remoteAipingProvider.is_enabled)) {
+    updatePayload.is_enabled = Boolean(state?.aipingEnabled)
+  }
+  if (
+    candidateApiKey &&
+    !isMaskedApiKey(candidateApiKey) &&
+    candidateApiKey !== remoteAipingProvider.api_key_masked
+  ) {
+    updatePayload.api_key = candidateApiKey
+  }
+
+  if (!Object.keys(updatePayload).length) {
+    return remoteAipingProvider
+  }
+
+  return apiRequest(`/api/providers/${remoteAipingProvider.id}`, {
+    method: 'PATCH',
+    body: updatePayload,
+  })
 }
 
 function buildCreateProviderPayload(draft) {
@@ -339,10 +433,40 @@ export async function apiTestConnection(target) {
 export async function apiSaveApiConfig(state) {
   const initialRemote = await fetchProvidersAndModels()
   const remoteOnelinkProvider = initialRemote.providers.find(isOnelinkProvider) || null
+  const remoteAipingProvider = initialRemote.providers.find(isAipingProvider) || null
 
-  await ensureOnelinkProvider(state, remoteOnelinkProvider)
+  const ensuredOnelinkProvider = await ensureOnelinkProvider(state, remoteOnelinkProvider)
+  const ensuredAipingProvider = await ensureAipingProvider(state, remoteAipingProvider)
 
-  const remoteCustomProviders = initialRemote.providers.filter((provider) => !isOnelinkProvider(provider))
+  if (ensuredOnelinkProvider) {
+    const onelinkUpdatePayload = {}
+    if (Boolean(state?.onelinkEnabled) !== Boolean(ensuredOnelinkProvider.is_enabled)) {
+      onelinkUpdatePayload.is_enabled = Boolean(state?.onelinkEnabled)
+    }
+    if (
+      Boolean(state?.onelinkImageWatermarkEnabled) !==
+      Boolean(ensuredOnelinkProvider.default_image_watermark)
+    ) {
+      onelinkUpdatePayload.default_image_watermark = Boolean(state?.onelinkImageWatermarkEnabled)
+    }
+    if (
+      Boolean(state?.onelinkVideoWatermarkEnabled) !==
+      Boolean(ensuredOnelinkProvider.default_video_watermark)
+    ) {
+      onelinkUpdatePayload.default_video_watermark = Boolean(state?.onelinkVideoWatermarkEnabled)
+    }
+
+    if (Object.keys(onelinkUpdatePayload).length) {
+      await apiRequest(`/api/providers/${ensuredOnelinkProvider.id}`, {
+        method: 'PATCH',
+        body: onelinkUpdatePayload,
+      })
+    }
+  }
+
+  const remoteCustomProviders = initialRemote.providers.filter(
+    (provider) => !isOnelinkProvider(provider) && !isAipingProvider(provider),
+  )
   const localCustomProviders = Array.isArray(state?.customProviders) ? state.customProviders : []
 
   for (const remoteProvider of remoteCustomProviders) {
@@ -397,12 +521,24 @@ export async function apiSaveApiConfig(state) {
 
   const afterProviderSync = await fetchProvidersAndModels()
   const syncedOnelinkProvider = afterProviderSync.providers.find(isOnelinkProvider) || null
+  const syncedAipingProvider = afterProviderSync.providers.find(isAipingProvider) || null
 
   if (syncedOnelinkProvider) {
     await syncProviderModels(
       syncedOnelinkProvider.id,
       state?.onelinkModelsByTab || createEmptyModelsByTab(),
       afterProviderSync.modelsByProviderId.get(syncedOnelinkProvider.id) || [],
+    )
+  }
+
+  if (syncedAipingProvider) {
+    await syncProviderModels(
+      syncedAipingProvider.id,
+      state?.aipingModelsByTab || createEmptyModelsByTab(),
+      afterProviderSync.modelsByProviderId.get(syncedAipingProvider.id) || [],
+      {
+        skipRemoteDeletionWhenLocalEmpty: true,
+      },
     )
   }
 

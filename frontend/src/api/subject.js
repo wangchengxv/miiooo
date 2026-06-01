@@ -1,5 +1,6 @@
 import { apiDownload, apiRequest, buildApiUrl } from './http';
 import { normalizeEpisode } from './episode';
+import { getMiniMaxLocalizedVoiceName } from './aipingVoiceCapabilities';
 
 const FRONTEND_TO_BACKEND_TYPE = {
   char: 'character',
@@ -158,10 +159,13 @@ function normalizeModel(model) {
 }
 
 function normalizeVoice(voice) {
+  const voiceId = voice?.voice_id || '';
+  const originalName = voice?.name || '';
   return {
     id: voice?.id || '',
-    voiceId: voice?.voice_id || '',
-    name: voice?.name || '',
+    voiceId,
+    name: getMiniMaxLocalizedVoiceName(voiceId, originalName),
+    originalName,
     gender: voice?.gender || '',
     ageGroup: voice?.age_group || '',
     language: voice?.language || '',
@@ -171,6 +175,9 @@ function normalizeVoice(voice) {
     provider: voice?.provider || '',
     isCustom: Boolean(voice?.is_custom),
     isFavorite: Boolean(voice?.is_favorite),
+    sourceLabel: voice?.source_label || '',
+    supportsFavorite: voice?.supports_favorite !== false,
+    languageBoost: voice?.language_boost || '',
   };
 }
 
@@ -310,6 +317,7 @@ export async function apiDownloadSubjectImage(projectId, subjectId, imageId, fal
 }
 
 export async function apiGenerateSubjectImage(projectId, subjectId, params = {}) {
+  const resolvedCount = Number(params.count ?? params.imageCount);
   const response = await apiRequest(
     `/api/projects/${projectId}/subjects/${subjectId}/generate-image`,
     {
@@ -319,6 +327,7 @@ export async function apiGenerateSubjectImage(projectId, subjectId, params = {})
         model: params.model || undefined,
         ratio: params.ratio || undefined,
         resolution: params.resolution || undefined,
+        count: Number.isFinite(resolvedCount) && resolvedCount > 0 ? resolvedCount : undefined,
         generation_mode: toBackendGenerationMode(params.generationMode),
       },
     },
@@ -328,6 +337,7 @@ export async function apiGenerateSubjectImage(projectId, subjectId, params = {})
 }
 
 export async function apiBatchGenerate(projectId, params = {}) {
+  const resolvedCount = Number(params.count ?? params.imageCount);
   const response = await apiRequest(`/api/projects/${projectId}/subjects/batch-generate`, {
     method: 'POST',
     body: {
@@ -335,6 +345,7 @@ export async function apiBatchGenerate(projectId, params = {}) {
       model: params.model || undefined,
       ratio: params.ratio || undefined,
       resolution: params.resolution || undefined,
+      count: Number.isFinite(resolvedCount) && resolvedCount > 0 ? resolvedCount : undefined,
       generation_mode: toBackendGenerationMode(params.mode),
     },
   });
@@ -384,5 +395,17 @@ export async function apiGetVoices(filters = {}) {
 
   const queryString = searchParams.toString();
   const response = await apiRequest(`/api/voices${queryString ? `?${queryString}` : ''}`);
+  return Array.isArray(response) ? response.map(normalizeVoice) : [];
+}
+
+export async function apiGetOfficialVoices(filters = {}) {
+  const searchParams = new URLSearchParams();
+
+  if (filters.language) {
+    searchParams.set('language', filters.language);
+  }
+
+  const queryString = searchParams.toString();
+  const response = await apiRequest(`/api/voices/official${queryString ? `?${queryString}` : ''}`);
   return Array.isArray(response) ? response.map(normalizeVoice) : [];
 }

@@ -9,6 +9,8 @@ class CreateModelRequest(BaseModel):
     model_id: str = Field(max_length=200)
     category: str = Field(pattern="^(chat|image|video|voice)$")
     description: str | None = Field(None, max_length=500)
+    is_enabled: bool | None = True
+    is_default: bool | None = False
 
 
 class UpdateModelRequest(BaseModel):

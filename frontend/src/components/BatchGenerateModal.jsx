@@ -17,6 +17,13 @@ const RESOLUTION_OPTIONS = [
   { label: '4K', value: '4k' },
 ];
 
+const COUNT_OPTIONS = [
+  { label: '1张', value: '1' },
+  { label: '2张', value: '2' },
+  { label: '3张', value: '3' },
+  { label: '4张', value: '4' },
+];
+
 const GENERATION_MODES = [
   { label: '主视图', value: 'main' },
   { label: '多视图', value: 'multi' },
@@ -153,11 +160,16 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, models = 
   const [model, setModel] = useState('');
   const [ratio, setRatio] = useState('');
   const [resolution, setResolution] = useState('');
+  const [count, setCount] = useState('1');
   const [mode, setMode] = useState('');
 
   useEffect(() => {
+    if (!modelOptions.length) {
+      if (model) setModel('');
+      return;
+    }
     if (!modelOptions.some((item) => item.value === model)) {
-      setModel('');
+      setModel(modelOptions[0]?.value || '');
     }
   }, [model, modelOptions]);
 
@@ -172,11 +184,11 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, models = 
 
   if (!open) return null;
 
-  const canSubmit = Boolean(model && ratio && resolution && mode);
+  const canSubmit = Boolean(model && ratio && resolution && count && mode);
 
   const handleConfirm = () => {
     if (!canSubmit) return;
-    onConfirm?.({ model, ratio, resolution, mode });
+    onConfirm?.({ model, ratio, resolution, count: Number(count), mode });
     onClose?.();
   };
 
@@ -210,6 +222,7 @@ export default function BatchGenerateModal({ open, onClose, onConfirm, models = 
           <SelectField label="选择模型" value={model} options={modelOptions} onChange={setModel} />
           <SelectField label="比例" value={ratio} options={RATIO_OPTIONS} onChange={setRatio} />
           <SelectField label="分辨率" value={resolution} options={RESOLUTION_OPTIONS} onChange={setResolution} />
+          <SelectField label="生成数量" value={count} options={COUNT_OPTIONS} onChange={setCount} />
           <RadioGroup label="生成方式" value={mode} options={GENERATION_MODES} onChange={setMode} />
         </div>
 

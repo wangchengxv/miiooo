@@ -128,6 +128,27 @@
 
 ---
 
+### 6.3 项目工作流 — 剧本页整稿自动拆分分集 `ScriptPage.jsx` + `src/api/projectScript.js`
+
+**问题：**
+- 当前剧本页原先只承接单分集保存，富文本“定稿”只会调用 `PATCH /episodes/{episode_id}`，无法把整稿内容按 `第1集 / 第一集` 等标题自动拆成正式分集
+- 前端仓库原先没有 `script-workspace` 适配层，也没有“拆分预览 -> 确认覆盖 -> 应用正式分集”的最小交互承接
+- 后端虽已有主剧本 `split-preview / finalize` 雏形能力，但原先主要依赖 AI 拆分，缺少显式集标题的规则优先识别，也缺少拆分后自动批量提取主体的编排
+
+**涉及接口：**
+- `PATCH /api/projects/{project_id}/script-workspace`
+- `POST /api/projects/{project_id}/script-workspace/split-preview`
+- `POST /api/projects/{project_id}/script-workspace/finalize`
+
+**状态：** ✅ 已修复（2026-05-29）
+- 新增 `src/api/projectScript.js`，统一封装主剧本工作区读写、拆分预览与 finalize 适配层
+- `ScriptPage.jsx` 现会在“定稿”后先保存整稿，再自动请求拆分预览；若已有旧分集，会先弹出预览确认，再覆盖正式分集
+- `backend/app/services/project_script_service.py` 已补“规则优先，AI 回退”的分集拆分能力，可识别 `第1集 / 第 1 集 / 第一集` 等显式标题
+- `backend/app/routers/project_scripts.py` 与 `schemas/project_script.py` 已扩展 finalize 返回：拆分来源、批量主体提取数量、失败集数等汇总字段
+- finalize 确认后会自动按拆分后的正式分集批量提取主体；成功提取的分集状态推进到 `extracted`，部分失败时不回滚已成功拆分的分集
+
+---
+
 ## P1 — 用户数据（影响个人信息持久化）
 
 ### 7. 个人资料 — `ProfileModal.jsx`
@@ -256,6 +277,42 @@
 
 ---
 
+### 17.1 创作页 — 配音区 1:1 迁移 `CreationPage.jsx` + `CreationPromptBars.jsx`
+
+**问题：**
+- 创作页底部配音栏原先只有简化版音色 `select`、语速输入框、情绪输入框，和参考工程 `frontendcankao` 的完整配音交互差距很大
+- 页面缺少音色弹层、试听、收藏、自定义音色入口、语速/情绪弹层，导致配音体验明显弱于生图/生视频入口
+- 原 `CreationPage.jsx` 只持有 `voices + audioVoiceId` 级别状态，无法驱动参考工程里的音色筛选、收藏切换和自定义音色前端 MVP
+
+**涉及文件：** `CreationPage.jsx`、`CreationPromptBars.jsx`、`src/api/creation.js`  
+**状态：** ✅ 已修复（2026-05-27）
+- `src/api/creation.js` 已提供创作页音色适配层：`apiGetCreationVoices(filters)`、`apiToggleCreationVoiceFavorite(voiceId, nextFavorite)`
+- `CreationPromptBars.jsx` 的 `AudioPromptBar` 已升级为参考交互：补齐音色弹层、收藏、试听、语速/情绪弹层、自定义音色入口
+- `CreationPage.jsx` 已补齐服务端音色、已落库自定义音色、选择/收藏/上传/编辑/删除 handlers，并改为向新版 `AudioPromptBar` 传递完整 props
+- 后端 `voices.py` 已新增自定义音色创建 / 更新 / 删除接口，自定义音色现已真实落库，可跨刷新继续出现在“自定义音色”Tab 和收藏集合中
+- `creation.py` 的 `/api/creation/audios/generate` 已增加保护：若传入自定义音色，会明确返回“已落库但尚未接通真实克隆配音”，避免假成功或上游报错
+- 当前遗留：自定义音色已不是前端本地 MVP，但仍未接入第三方音色克隆 / 声纹 TTS 上游，因此暂时不能直接用于真实配音生成
+
+---
+
+### 17.2 创作页 — OneLinkAI Vidu 最新模型与图片/视频闭环 `CreationPage.jsx` + `src/api/creation.js`
+
+**问题：**
+- OneLinkAI 虽已具备 `oneclick-setup` 单 Key 模式，但此前 Vidu 模型基座仍在使用临时占位名，和 OneLinkAI API 真实期望的模型名不一致
+- 创作页视频原先仍偏旧 `reference_mode` 语义，`generation_mode === 'start_end'` 时 `last_frame_url` 会在 `src/api/creation.js` 被错误裁掉，导致首尾帧模式无法稳定命中真实后端契约
+- Vidu 新代际图片/视频能力已经开始接入，但还缺少“模型基座 -> 能力表 -> 创作页提交参数 -> 后端路由分流”的最终收口说明
+
+**涉及文件：** `backend/app/services/onelink_presets.py`、`backend/app/services/model_capabilities.py`、`backend/app/services/video_gen.py`、`backend/app/routers/creation.py`、`src/api/modelCapabilities.js`、`src/api/creation.js`、`CreationPage.jsx`、`CreationPromptBars.jsx`  
+**状态：** ✅ 已修复（2026-05-27）
+- `onelink_presets.py` 已改为 OneLinkAI API 真实模型名：图片 `image-vidu-q2`，视频 `video-vidu-q2 / vidu-q2-turbo / video-viduq3-pro`
+- `model_capabilities.py` 已按真实模型名维护 Vidu 图片/视频能力事实源，创作页会按模型能力动态收敛 `text_to_video / first_frame / start_end / multiframe`
+- `video_gen.py` 已按 `generation_mode` 分流到 `/vidu/ent/v2/text2video`、`/img2video`、`/start-end2video`、`/reference2video`、`/multiframe`，并修正异常分支避免二次报错掩盖上游错误
+- `src/api/creation.js` 已按 `generation_mode` 而非旧 `reference_mode` 主导视频 payload 组装，`start_end` 的尾帧和 `multiframe` 的起始图/关键帧不再被错误丢失
+- `CreationPage.jsx` 已把视频生成方式与 `reference_mode` 做最小兼容收口，保证创作页提交字段与后端 `validate_video_request()`、`video_gen_service.generate()` 对齐
+- 当前遗留：分镜页尚未迁移复用这套能力表与 Vidu 路由分流；后续应优先复用创作页现有能力和参数映射，而不是再做一套独立实现
+
+---
+
 ## P3 — 静态展示数据（低优先级）
 
 ### 18. 资产页面 — `AssetsPage.jsx`
@@ -296,4 +353,5 @@
 | 15 | P2 | EPISODES 兜底假数据 | `StoryboardPage.jsx` | ⬜ 待修复 |
 | 16 | P2 | 批量弹窗模型列表硬编码 | `StoryboardPage.jsx` | ⬜ 待修复 |
 | 17 | P2 | 创作视频封面与下载链路 | `CreationPage.jsx` + `AssetsPage.jsx` + `src/api/creation.js` + `src/api/assets.js` | ✅ 已修复 |
+| 17.1 | P2 | 创作页配音区 1:1 迁移 | `CreationPage.jsx` + `CreationPromptBars.jsx` + `src/api/creation.js` | ✅ 已修复 |
 | 18 | P3 | 资产页面 | `AssetsPage.jsx` | ⬜ 待修复 |

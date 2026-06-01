@@ -23,24 +23,30 @@ import {
   apiBatchDownloadCreationImages,
   apiBatchDownloadCreationVideos,
   apiDeleteCreationAudio,
+  apiDeleteCreationCustomVoice,
   apiDeleteCreationImage,
   apiDeleteCreationVideo,
   apiDownloadCreationAudio,
   apiDownloadCreationImage,
   apiDownloadCreationVideo,
+  apiExtractCreationVideoFrame,
+  apiCreateCreationCustomVoice,
   apiGetCreationImageDetail,
   apiGenerateCreationAudio,
   apiGenerateCreationImage,
   apiGenerateCreationVideo,
   apiGetCreationAudios,
+  apiGetCreationVoices,
   apiGetCreationImages,
   apiGetCreationPageBootstrap,
   apiGetCreationVideos,
   apiPollCreationImageTask,
   apiPollCreationVideoTask,
+  apiToggleCreationVoiceFavorite,
   apiToggleCreationAudioFavorite,
   apiToggleCreationImageFavorite,
   apiToggleCreationVideoFavorite,
+  apiUpdateCreationCustomVoice,
   apiUploadCreationAudio,
   apiUploadCreationImage,
   apiUploadCreationVideo,
@@ -56,12 +62,18 @@ import {
   getImageCapabilitySummary,
   getImageModelCapabilities,
   getVideoAttachmentQuotaSummary,
+  getVideoCapabilitySummary,
+  getVideoGenerationModeOptions,
   getVideoModelCapabilities,
   getVideoReferenceModeOptions,
   resolveImageSelection,
   resolveVideoSelection,
   validateVideoInputsAgainstCapabilities,
 } from '../api/modelCapabilities';
+import {
+  findMiniMaxSpeech28HdCapabilityVoiceById,
+  isMiniMaxSpeech28HdModel,
+} from '../api/aipingVoiceCapabilities';
 
 export default function CreationPage({ projects = [] }) {
   const [activeTab, setActiveTab] = useState('image');
@@ -72,7 +84,10 @@ export default function CreationPage({ projects = [] }) {
 
   const [imageModels, setImageModels] = useState([]);
   const [videoModels, setVideoModels] = useState([]);
-  const [voices, setVoices] = useState([]);
+  const [audioModels, setAudioModels] = useState([]);
+  const [audioVoices, setAudioVoices] = useState([]);
+  const [audioVoicesLoading, setAudioVoicesLoading] = useState(false);
+  const [customAudioVoices, setCustomAudioVoices] = useState([]);
   const projectAssetsMapRef = useRef({});
 
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -104,6 +119,7 @@ export default function CreationPage({ projects = [] }) {
   const [videoRatio, setVideoRatio] = useState('16:9');
   const [videoResolution, setVideoResolution] = useState('720P');
   const [videoDuration, setVideoDuration] = useState('5');
+  const [videoGenerationMode, setVideoGenerationMode] = useState('full');
   const [videoReferenceMode, setVideoReferenceMode] = useState('full');
   const [videoWithAudio, setVideoWithAudio] = useState(false);
   const [firstFrame, setFirstFrame] = useState(null);
@@ -114,10 +130,30 @@ export default function CreationPage({ projects = [] }) {
   const [videoMentions, setVideoMentions] = useState([]);
 
   const [audioText, setAudioText] = useState('');
+  const [audioModel, setAudioModel] = useState('');
   const [audioVoiceId, setAudioVoiceId] = useState('');
   const [audioSpeed, setAudioSpeed] = useState('1');
-  const [audioEmotion, setAudioEmotion] = useState('warm');
+  const [audioEmotion, setAudioEmotion] = useState('中性');
   const toastTimersRef = useRef(new Map());
+
+  const splitVoiceCollections = useCallback((items = []) => {
+    const systemVoices = [];
+    const customVoices = [];
+    items.forEach((voice) => {
+      const normalized = {
+        ...voice,
+        status: voice.isCustom ? voice.status || 'ready' : voice.status,
+        pitch: voice.isCustom ? Number(voice.pitch || 1) : voice.pitch,
+        sourceLabel: voice.isCustom ? voice.sourceLabel || '已落库' : voice.sourceLabel,
+      };
+      if (normalized.isCustom) {
+        customVoices.push(normalized);
+      } else {
+        systemVoices.push(normalized);
+      }
+    });
+    return { systemVoices, customVoices };
+  }, []);
 
   const currentList = activeTab === 'image' ? images : activeTab === 'video' ? videos : audios;
   const assetPickerProjects = useMemo(() => projects, [projects]);
@@ -156,15 +192,34 @@ export default function CreationPage({ projects = [] }) {
     () => getVideoModelCapabilities(currentVideoModel),
     [currentVideoModel],
   );
+  const selectedAudioVoice = useMemo(() => {
+    const allVoices = [...customAudioVoices, ...audioVoices];
+    return allVoices.find((voice) => (voice.voiceId || voice.id) === audioVoiceId)
+      || findMiniMaxSpeech28HdCapabilityVoiceById(audioVoiceId)
+      || null;
+  }, [audioVoiceId, audioVoices, customAudioVoices]);
+  const currentAudioModel = useMemo(
+    () => audioModels.find((model) => model.value === audioModel) || audioModels[0] || null,
+    [audioModels, audioModel],
+  );
   const videoSelection = useMemo(
     () => resolveVideoSelection(currentVideoModel, {
       ratio: videoRatio,
       resolution: videoResolution,
       duration: videoDuration,
+      generationMode: videoGenerationMode,
       referenceMode: videoReferenceMode,
       withAudio: videoWithAudio,
     }),
-    [currentVideoModel, videoRatio, videoResolution, videoDuration, videoReferenceMode, videoWithAudio],
+    [currentVideoModel, videoRatio, videoResolution, videoDuration, videoGenerationMode, videoReferenceMode, videoWithAudio],
+  );
+  const videoGenerationModeOptions = useMemo(
+    () => getVideoGenerationModeOptions(currentVideoModel),
+    [currentVideoModel],
+  );
+  const videoCapabilitySummary = useMemo(
+    () => getVideoCapabilitySummary(currentVideoModel),
+    [currentVideoModel],
   );
   const videoReferenceModeOptions = useMemo(
     () => getVideoReferenceModeOptions(currentVideoModel),
@@ -252,8 +307,9 @@ export default function CreationPage({ projects = [] }) {
     async function bootstrap() {
       setLoading(true);
       try {
-        const [bootstrapData, imageList, videoList, audioList, creativeAssetGroups] = await Promise.all([
+        const [bootstrapData, customVoiceList, imageList, videoList, audioList, creativeAssetGroups] = await Promise.all([
           apiGetCreationPageBootstrap(),
+          apiGetCreationVoices({ tab: 'custom' }),
           apiGetCreationImages(),
           apiGetCreationVideos(),
           apiGetCreationAudios(),
@@ -264,13 +320,23 @@ export default function CreationPage({ projects = [] }) {
 
         setImageModels(bootstrapData.imageModels || []);
         setVideoModels(bootstrapData.videoModels || []);
-        setVoices(bootstrapData.voices || []);
+        setAudioModels(bootstrapData.audioModels || []);
+        setAudioVoices(bootstrapData.voices || []);
+        setCustomAudioVoices(
+          (Array.isArray(customVoiceList) ? customVoiceList : []).map((voice) => ({
+            ...voice,
+            status: 'ready',
+            pitch: Number(voice.pitch || 1),
+            sourceLabel: voice.sourceLabel || '已落库',
+          })),
+        );
         setImages(imageList);
         setVideos(videoList);
         setAudios(audioList);
         setCreativeAssets(creativeAssetGroups);
         setImageModel((prev) => prev || bootstrapData.imageModels?.[0]?.value || '');
         setVideoModel((prev) => prev || bootstrapData.videoModels?.[0]?.value || '');
+        setAudioModel((prev) => prev || bootstrapData.audioModels?.[0]?.value || '');
         setAudioVoiceId((prev) => prev || bootstrapData.voices?.[0]?.voiceId || bootstrapData.voices?.[0]?.id || '');
       } catch (error) {
         if (!cancelled) {
@@ -289,6 +355,16 @@ export default function CreationPage({ projects = [] }) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const voiceEmotions = String(selectedAudioVoice?.emotions || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (voiceEmotions.length === 1 && audioEmotion !== voiceEmotions[0]) {
+      setAudioEmotion(voiceEmotions[0]);
+    }
+  }, [audioEmotion, selectedAudioVoice]);
 
   useEffect(() => {
     if (!selectedProjectId) return undefined;
@@ -474,6 +550,194 @@ export default function CreationPage({ projects = [] }) {
     setCreativeAssets(await apiGetCreativeAssets());
   }
 
+  const fetchAudioVoices = useCallback(async (filters = {}) => {
+    try {
+      setAudioVoicesLoading(true);
+      const officialMiniMaxMode = isMiniMaxSpeech28HdModel(audioModel)
+        && filters.tab !== 'favorite'
+        && filters.tab !== 'custom';
+      const nextVoices = await apiGetCreationVoices({
+        ...filters,
+        language: officialMiniMaxMode
+          ? (filters.language || 'zh')
+          : filters.language,
+        source: officialMiniMaxMode ? 'official' : undefined,
+      });
+      if (filters.tab === 'favorite') {
+        const favoriteIds = new Set(nextVoices.map((voice) => voice.id).filter(Boolean));
+        setAudioVoices((prev) => prev.map((voice) => ({
+          ...voice,
+          isFavorite: favoriteIds.has(voice.id),
+        })));
+        setCustomAudioVoices((prev) => prev.map((voice) => ({
+          ...voice,
+          isFavorite: favoriteIds.has(voice.id),
+        })));
+      } else if (filters.tab === 'custom') {
+        setCustomAudioVoices(nextVoices.map((voice) => ({
+          ...voice,
+          status: 'ready',
+          pitch: Number(voice.pitch || 1),
+          sourceLabel: voice.sourceLabel || '已落库',
+        })));
+      } else {
+        const { systemVoices } = splitVoiceCollections(nextVoices);
+        setAudioVoices(systemVoices);
+      }
+      return nextVoices;
+    } catch (error) {
+      setNotice({ tone: 'error', message: error?.message || '音色列表加载失败' });
+      return [];
+    } finally {
+      setAudioVoicesLoading(false);
+    }
+  }, [audioModel, setNotice, splitVoiceCollections]);
+
+  useEffect(() => {
+    if (!isMiniMaxSpeech28HdModel(audioModel)) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    async function refreshOfficialVoices() {
+      const nextVoices = await fetchAudioVoices({ tab: 'all', language: 'zh' });
+      if (cancelled || !nextVoices.length) return;
+
+      const selectedStillExists = nextVoices.some((voice) => (voice.voiceId || voice.id) === audioVoiceId);
+      if (!selectedStillExists) {
+        setAudioVoiceId(nextVoices[0]?.voiceId || nextVoices[0]?.id || '');
+      }
+    }
+
+    refreshOfficialVoices();
+    return () => {
+      cancelled = true;
+    };
+  }, [audioModel, audioVoiceId, fetchAudioVoices]);
+
+  function handleSelectAudioVoice(voice) {
+    const nextVoiceId = voice?.voiceId || voice?.id || '';
+    setAudioVoiceId(nextVoiceId);
+    const voiceEmotions = String(voice?.emotions || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (voiceEmotions.length === 1) {
+      setAudioEmotion(voiceEmotions[0]);
+    } else if (!audioEmotion) {
+      setAudioEmotion('中性');
+    }
+  }
+
+  async function handleToggleAudioVoiceFavorite(voice) {
+    if (!voice) return;
+    try {
+      const voiceId = voice.id || '';
+      const nextFavorite = !voice.isFavorite;
+      await apiToggleCreationVoiceFavorite(voiceId, nextFavorite);
+      setAudioVoices((prev) => prev.map((item) => (
+        item.id === voiceId ? { ...item, isFavorite: nextFavorite } : item
+      )));
+      setCustomAudioVoices((prev) => prev.map((item) => (
+        item.id === voiceId ? { ...item, isFavorite: nextFavorite } : item
+      )));
+    } catch (error) {
+      setNotice({ tone: 'error', message: error?.message || '音色收藏操作失败' });
+    }
+  }
+
+  async function handleCreateCustomAudioVoice(file) {
+    if (!file) {
+      throw new Error('请选择音频文件');
+    }
+    if (!String(file.type || '').startsWith('audio/')) {
+      throw new Error('请上传音频文件');
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      throw new Error('音频文件不能超过 25MB');
+    }
+
+    const localUrl = URL.createObjectURL(file);
+    const draftVoiceId = `pending-voice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const draft = {
+      id: draftVoiceId,
+      voiceId: draftVoiceId,
+      name: file.name.replace(/\.[^.]+$/, '') || '自定义音色',
+      previewUrl: localUrl,
+      provider: 'custom-upload',
+      isCustom: true,
+      isFavorite: false,
+      status: 'creating',
+      pitch: 1,
+      sourceLabel: '上传中',
+    };
+
+    setCustomAudioVoices((prev) => [draft, ...prev]);
+    try {
+      const created = await apiCreateCreationCustomVoice({
+        file,
+        name: draft.name,
+      });
+      const persisted = {
+        ...created,
+        status: 'ready',
+        pitch: 1,
+        sourceLabel: '已落库',
+      };
+      setCustomAudioVoices((prev) => prev.map((item) => (
+        item.id === draftVoiceId ? persisted : item
+      )));
+      URL.revokeObjectURL(localUrl);
+      return persisted;
+    } catch (error) {
+      setCustomAudioVoices((prev) => prev.filter((item) => item.id !== draftVoiceId));
+      URL.revokeObjectURL(localUrl);
+      setNotice({ tone: 'error', message: error?.message || '自定义音色创建失败' });
+      throw error;
+    }
+  }
+
+  async function handleUpdateCustomAudioVoice(voiceId, patch = {}) {
+    try {
+      const currentVoice = customAudioVoices.find((item) => item.voiceId === voiceId || item.id === voiceId);
+      if (!currentVoice?.id) return;
+
+      const updated = await apiUpdateCreationCustomVoice(currentVoice.id, {
+        name: patch.name,
+      });
+      setCustomAudioVoices((prev) => prev.map((item) => (
+        item.id === currentVoice.id
+          ? {
+            ...item,
+            ...updated,
+            pitch: patch.pitch ?? item.pitch ?? 1,
+            status: 'ready',
+            sourceLabel: item.sourceLabel || '已落库',
+          }
+          : item
+      )));
+    } catch (error) {
+      setNotice({ tone: 'error', message: error?.message || '自定义音色保存失败' });
+    }
+  }
+
+  async function handleRemoveCustomAudioVoice(voiceId) {
+    try {
+      const removedVoice = customAudioVoices.find((item) => item.voiceId === voiceId || item.id === voiceId) || null;
+      if (!removedVoice?.id) return;
+
+      await apiDeleteCreationCustomVoice(removedVoice.id);
+      setCustomAudioVoices((prev) => prev.filter((item) => item.id !== removedVoice.id));
+      if (audioVoiceId === voiceId || audioVoiceId === removedVoice.voiceId) {
+        const fallbackVoice = audioVoices[0] || null;
+        setAudioVoiceId(fallbackVoice?.voiceId || fallbackVoice?.id || '');
+      }
+    } catch (error) {
+      setNotice({ tone: 'error', message: error?.message || '自定义音色删除失败' });
+    }
+  }
+
   function syncImageSelection(resolved) {
     if (!resolved) return;
     if (resolved.nextRatio && resolved.nextRatio !== imageRatio) {
@@ -497,6 +761,9 @@ export default function CreationPage({ projects = [] }) {
     }
     if (resolved.nextDuration && resolved.nextDuration !== videoDuration) {
       setVideoDuration(resolved.nextDuration);
+    }
+    if (resolved.nextGenerationMode && resolved.nextGenerationMode !== videoGenerationMode) {
+      setVideoGenerationMode(resolved.nextGenerationMode);
     }
     if (resolved.nextReferenceMode && resolved.nextReferenceMode !== videoReferenceMode) {
       setVideoReferenceMode(resolved.nextReferenceMode);
@@ -571,14 +838,39 @@ export default function CreationPage({ projects = [] }) {
     };
   }
 
-  function getSupportedVideoRoleValues(assetType, capabilities = {}) {
+  function getSupportedVideoRoleValues(assetType, capabilities = {}, generationMode = '') {
     const referenceModes = Array.isArray(capabilities.referenceModes) ? capabilities.referenceModes : [];
     const imageSupported = Number(capabilities.maxReferenceImages || 0) > 0;
     const videoSupported = Boolean(capabilities.supportsReferenceVideo) && Number(capabilities.maxReferenceVideos || 0) > 0;
     const audioSupported = Boolean(capabilities.supportsReferenceAudio) && Number(capabilities.maxReferenceAudios || 0) > 0;
+    const mode = String(generationMode || '').trim();
+
+    if (['text_to_video'].includes(mode)) return [];
+    if (assetType === 'image' && mode === 'first_frame') return ['first_frame'];
+    if (assetType === 'image' && mode === 'start_end') return ['first_frame', 'last_frame'];
+    if (assetType === 'image' && mode === 'reference_subjects') return ['reference_image'];
+    if (assetType === 'image' && mode === 'multiframe') return ['first_frame', 'reference_image'];
+    if ((assetType === 'video' || assetType === 'audio') && ['first_frame', 'start_end', 'reference_subjects', 'multiframe'].includes(mode)) {
+      return [];
+    }
 
     if (assetType === 'image') {
       const values = [''];
+      if (capabilities.isKlingUnifiedModel) {
+        values.push('first_frame', 'reference_image');
+        return values;
+      }
+      if (capabilities.isKlingImageModel) {
+        values.push('first_frame');
+        return values;
+      }
+      if (capabilities.isKlingMultiImageModel) {
+        values.push('reference_image');
+        return values;
+      }
+      if (capabilities.isKlingOmniModel || capabilities.isKlingTextModel) {
+        return values;
+      }
       if (imageSupported && referenceModes.includes('full')) {
         values.push('reference_image');
       }
@@ -602,8 +894,8 @@ export default function CreationPage({ projects = [] }) {
     return [];
   }
 
-  function getImplicitVideoAssetRole(assetType, capabilities = {}) {
-    const supportedRoles = getSupportedVideoRoleValues(assetType, capabilities);
+  function getImplicitVideoAssetRole(assetType, capabilities = {}, generationMode = '') {
+    const supportedRoles = getSupportedVideoRoleValues(assetType, capabilities, generationMode);
     if (assetType === 'image') {
       return supportedRoles.includes('reference_image') ? 'reference_image' : null;
     }
@@ -616,18 +908,19 @@ export default function CreationPage({ projects = [] }) {
     return null;
   }
 
-  function isVideoAssetTypeSupported(assetType, capabilities = {}) {
-    if (assetType === 'image') return Number(capabilities.maxReferenceImages || 0) > 0;
+  function isVideoAssetTypeSupported(assetType, capabilities = {}, generationMode = '') {
+    if (generationMode === 'text_to_video') return false;
+    if (assetType === 'image') return getSupportedVideoRoleValues(assetType, capabilities, generationMode).length > 0;
     if (assetType === 'video') {
-      return Boolean(capabilities.supportsReferenceVideo) && Number(capabilities.maxReferenceVideos || 0) > 0;
+      return getSupportedVideoRoleValues(assetType, capabilities, generationMode).length > 0;
     }
     if (assetType === 'audio') {
-      return Boolean(capabilities.supportsReferenceAudio) && Number(capabilities.maxReferenceAudios || 0) > 0;
+      return getSupportedVideoRoleValues(assetType, capabilities, generationMode).length > 0;
     }
     return false;
   }
 
-  function sanitizeVideoAssetPool(items = [], capabilities = {}) {
+  function sanitizeVideoAssetPool(items = [], capabilities = {}, generationMode = '') {
     let changed = false;
     const nextItems = (Array.isArray(items) ? items : []).reduce((result, item) => {
       const normalized = normalizeVideoPoolAsset(item);
@@ -635,12 +928,12 @@ export default function CreationPage({ projects = [] }) {
         changed = true;
         return result;
       }
-      if (!isVideoAssetTypeSupported(normalized.assetType, capabilities)) {
+      if (!isVideoAssetTypeSupported(normalized.assetType, capabilities, generationMode)) {
         changed = true;
         return result;
       }
       const currentRole = normalized.assignedRole || null;
-      const supportedRoles = getSupportedVideoRoleValues(normalized.assetType, capabilities);
+      const supportedRoles = getSupportedVideoRoleValues(normalized.assetType, capabilities, generationMode);
       const nextRole = currentRole && supportedRoles.includes(currentRole) ? currentRole : null;
       if (nextRole !== currentRole) {
         changed = true;
@@ -666,24 +959,43 @@ export default function CreationPage({ projects = [] }) {
   function appendVideoAssets(nextItems = []) {
     if (!nextItems.length) return;
     setVideoAssetPool((prev) => {
-      const next = [...prev];
-      nextItems
+      const normalizedBatch = nextItems
         .map((item) => normalizeVideoPoolAsset(item))
-        .filter((item) => item.assetType && item.url)
-        .forEach((item) => {
-          const key = item.assetId || item.id || item.url;
-          const index = next.findIndex((current) => (current.assetId || current.id || current.url) === key);
-          if (index >= 0) {
-            next[index] = {
-              ...next[index],
-              ...item,
-              assignedRole: item.assignedRole ?? next[index].assignedRole ?? null,
-            };
-          } else {
-            next.push(item);
-          }
-        });
-      return next;
+        .filter((item) => item.assetType && item.url);
+      if (!normalizedBatch.length) {
+        return prev;
+      }
+
+      const remaining = [...prev];
+      const promotedKeys = new Set();
+      const frontItems = [];
+
+      normalizedBatch.forEach((item) => {
+        const key = item.assetId || item.id || item.url;
+        if (!key || promotedKeys.has(key)) {
+          return;
+        }
+
+        const index = remaining.findIndex((current) => (current.assetId || current.id || current.url) === key);
+        if (index >= 0) {
+          const existing = remaining[index];
+          remaining.splice(index, 1);
+          frontItems.push({
+            ...existing,
+            ...item,
+            assignedRole: item.assignedRole ?? existing.assignedRole ?? null,
+          });
+        } else {
+          frontItems.push(item);
+        }
+        promotedKeys.add(key);
+      });
+
+      if (!frontItems.length) {
+        return prev;
+      }
+
+      return [...frontItems, ...remaining];
     });
   }
 
@@ -785,33 +1097,97 @@ export default function CreationPage({ projects = [] }) {
     }
   }
 
-  async function handleLocalVideoAssetUpload(assetType, file) {
+  async function handleLocalVideoAssetUpload(assetType, fileOrFiles) {
+    const files = Array.isArray(fileOrFiles)
+      ? fileOrFiles
+      : fileOrFiles
+        ? [fileOrFiles]
+        : [];
+    if (!files.length) return;
+
     try {
       setSaving(true);
-      let uploadedAsset = null;
+
       if (assetType === 'image') {
-        uploadedAsset = await apiUploadCreationImage(file, {
-          projectId: selectedProjectId || undefined,
-          returnAssetObject: true,
-          assetType,
+        const attachments = (videoAssetPool || [])
+          .map((item) => normalizeVideoPoolAsset(item))
+          .filter((item) => item.assetType && item.url);
+        const validation = validateVideoInputsAgainstCapabilities(currentVideoModel, {
+          prompt: videoPrompt.trim(),
+          imageCount: attachments.filter((item) => item.assetType === 'image').length + files.length,
+          videoCount: attachments.filter((item) => item.assetType === 'video').length,
+          audioCount: attachments.filter((item) => item.assetType === 'audio').length,
+          totalCount: attachments.length + files.length,
         });
-      } else if (assetType === 'video') {
-        uploadedAsset = await apiUploadCreationVideo(file, {
-          category: 'reference',
-          projectId: selectedProjectId || undefined,
-          returnAssetObject: true,
-          assetType,
-        });
-      } else {
-        uploadedAsset = await apiUploadCreationAudio(file, {
-          category: 'reference',
-          projectId: selectedProjectId || undefined,
-          returnAssetObject: true,
-          assetType,
-        });
+        if (!validation.valid) {
+          setNotice({
+            tone: 'error',
+            message: validation.reasons.join('；') || '当前模型不支持所选图片数量',
+          });
+          return;
+        }
       }
-      appendVideoAssets([normalizeVideoPoolAsset(uploadedAsset, assetType)]);
-      await refreshCreativeAssetsOnly();
+
+      const uploadedAssets = [];
+      const failedFiles = [];
+
+      if (assetType === 'image') {
+        for (const file of files) {
+          try {
+            const uploadedAsset = await apiUploadCreationImage(file, {
+              projectId: selectedProjectId || undefined,
+              returnAssetObject: true,
+              assetType,
+            });
+            uploadedAssets.push(normalizeVideoPoolAsset(uploadedAsset, assetType));
+          } catch (error) {
+            failedFiles.push({
+              name: file?.name || '未命名图片',
+              message: error?.message || '图片上传失败',
+            });
+          }
+        }
+      } else if (assetType === 'video') {
+        const uploadedAsset = await apiUploadCreationVideo(files[0], {
+          category: 'reference',
+          projectId: selectedProjectId || undefined,
+          returnAssetObject: true,
+          assetType,
+        });
+        uploadedAssets.push(normalizeVideoPoolAsset(uploadedAsset, assetType));
+      } else {
+        const uploadedAsset = await apiUploadCreationAudio(files[0], {
+          category: 'reference',
+          projectId: selectedProjectId || undefined,
+          returnAssetObject: true,
+          assetType,
+        });
+        uploadedAssets.push(normalizeVideoPoolAsset(uploadedAsset, assetType));
+      }
+
+      if (uploadedAssets.length) {
+        appendVideoAssets(uploadedAssets);
+        await refreshCreativeAssetsOnly();
+      }
+
+      if (assetType === 'image') {
+        if (uploadedAssets.length && failedFiles.length) {
+          setNotice({
+            tone: 'info',
+            message: `已上传 ${uploadedAssets.length} 张图片，${failedFiles.length} 张失败`,
+          });
+        } else if (failedFiles.length) {
+          setNotice({
+            tone: 'error',
+            message: failedFiles[0]?.message || '图片上传失败',
+          });
+        } else if (uploadedAssets.length > 1) {
+          setNotice({
+            tone: 'success',
+            message: `已上传 ${uploadedAssets.length} 张图片参考`,
+          });
+        }
+      }
     } catch (error) {
       const labels = { image: '图片', video: '视频', audio: '音频' };
       setNotice({ tone: 'error', message: error?.message || `${labels[assetType] || '素材'}上传失败` });
@@ -875,6 +1251,7 @@ export default function CreationPage({ projects = [] }) {
             ratio: videoRatio,
             resolution: videoResolution,
             duration: videoDuration,
+            generationMode: videoGenerationMode,
             referenceMode: videoReferenceMode,
             withAudio: videoWithAudio,
           },
@@ -943,18 +1320,28 @@ export default function CreationPage({ projects = [] }) {
       const effectiveVideoAssets = resolvedVideoAssets
         .map((item) => ({
           ...item,
-          resolvedRole: item.assignedRole || getImplicitVideoAssetRole(item.assetType, currentVideoCapabilities),
+          resolvedRole: item.assignedRole || getImplicitVideoAssetRole(item.assetType, currentVideoCapabilities, videoSelection.nextGenerationMode || videoGenerationMode),
         }))
         .filter((item) => item.resolvedRole);
       const firstFrameAsset = effectiveVideoAssets.find((item) => item.resolvedRole === 'first_frame') || firstFrame;
       const lastFrameAsset = effectiveVideoAssets.find((item) => item.resolvedRole === 'last_frame') || lastFrame;
       const referenceVideoAsset = effectiveVideoAssets.find((item) => item.resolvedRole === 'reference_video') || referenceVideo;
       const referenceAudioAsset = effectiveVideoAssets.find((item) => item.resolvedRole === 'reference_audio') || referenceAudio;
+      const effectiveGenerationMode = videoSelection.nextGenerationMode || videoGenerationMode || 'full';
+      const currentVideoModelId = String(currentVideoCapabilities.modelId || currentVideoModel?.value || videoModel || '').trim();
+      const effectiveReferenceMode = (() => {
+        if (effectiveGenerationMode === 'first_frame') return 'first_frame';
+        if (effectiveGenerationMode === 'start_end' || effectiveGenerationMode === 'video_ref') return 'video_ref';
+        if (['text_to_video', 'reference_subjects', 'multiframe'].includes(effectiveGenerationMode)) {
+          return 'full';
+        }
+        return videoSelection.nextReferenceMode || 'full';
+      })();
       const referenceImageAssetIds = effectiveVideoAssets
         .filter((item) => item.assetType === 'image' && item.resolvedRole === 'reference_image')
         .map((item) => item.assetId)
         .filter(Boolean);
-      const attachments = effectiveVideoAssets.map((item) => ({
+      const allAttachments = effectiveVideoAssets.map((item) => ({
         asset_id: item.assetId || undefined,
         asset_type: item.assetType,
         asset_name: item.name,
@@ -962,6 +1349,42 @@ export default function CreationPage({ projects = [] }) {
         role: item.resolvedRole,
         source: item.source || undefined,
       }));
+      const attachments = allAttachments.filter((item) => {
+        if (effectiveGenerationMode === 'text_to_video') return false;
+        if (effectiveGenerationMode === 'first_frame') return item.role === 'first_frame';
+        if (effectiveGenerationMode === 'start_end') return item.role === 'first_frame' || item.role === 'last_frame';
+        if (effectiveGenerationMode === 'reference_subjects') return item.role === 'reference_image';
+        if (effectiveGenerationMode === 'multiframe') return item.role === 'first_frame' || item.role === 'reference_image';
+        return true;
+      });
+      if (currentVideoModelId === 'happyhorse-1.0-t2v' && allAttachments.length > 0) {
+        setNotice({ tone: 'error', message: 'HappyHorse 文生视频当前只支持纯提示词输入，请先移除参考素材' });
+        setSaving(false);
+        return;
+      }
+      if (effectiveGenerationMode === 'first_frame' && !firstFrameAsset?.url) {
+        setNotice({ tone: 'error', message: '当前模式需要至少一张首帧图片' });
+        setSaving(false);
+        return;
+      }
+      if (effectiveGenerationMode === 'start_end' && !(firstFrameAsset?.url && lastFrameAsset?.url)) {
+        setNotice({ tone: 'error', message: '当前模式需要同时提供首帧和尾帧图片' });
+        setSaving(false);
+        return;
+      }
+      if (effectiveGenerationMode === 'reference_subjects' && !attachments.some((item) => item.asset_type === 'image')) {
+        setNotice({ tone: 'error', message: '主体参考模式至少需要 1 张参考图' });
+        setSaving(false);
+        return;
+      }
+      if (effectiveGenerationMode === 'multiframe') {
+        const segmentImages = attachments.filter((item) => item.asset_type === 'image' && item.role === 'reference_image');
+        if (!firstFrameAsset?.url || segmentImages.length < 2) {
+          setNotice({ tone: 'error', message: '智能多帧模式需要 1 张起始图和至少 2 张关键帧图' });
+          setSaving(false);
+          return;
+        }
+      }
       const capabilityValidation = validateVideoInputsAgainstCapabilities(currentVideoModel, {
         prompt: videoPrompt.trim(),
         imageCount: attachments.filter((item) => item.asset_type === 'image').length,
@@ -980,13 +1403,16 @@ export default function CreationPage({ projects = [] }) {
       const task = await apiGenerateCreationVideo({
         prompt: videoPrompt.trim(),
         model: (videoModel || currentVideoModel?.value) || undefined,
-        reference_mode: videoSelection.nextReferenceMode || undefined,
+        generation_mode: effectiveGenerationMode,
+        reference_mode: effectiveReferenceMode,
         ratio: videoSelection.nextRatio || undefined,
         resolution: videoSelection.nextResolution || undefined,
         duration: videoSelection.nextDuration ? Number(videoSelection.nextDuration) : undefined,
         with_audio: currentVideoCapabilities.supportsGenerateAudioToggle
           ? videoSelection.nextWithAudio
           : undefined,
+        off_peak: currentVideoCapabilities.supportsOffPeak ? false : undefined,
+        watermark: currentVideoCapabilities.supportsWatermarkToggle ? false : undefined,
         first_frame_url: firstFrameAsset?.url || undefined,
         last_frame_url: lastFrameAsset?.url || undefined,
         reference_video_url: referenceVideoAsset?.url || undefined,
@@ -996,6 +1422,15 @@ export default function CreationPage({ projects = [] }) {
         reference_video_asset_id: referenceVideoAsset?.assetId || undefined,
         reference_audio_asset_id: referenceAudioAsset?.assetId || undefined,
         reference_image_asset_ids: referenceImageAssetIds,
+        multiframe_segments: effectiveGenerationMode === 'multiframe'
+          ? attachments
+            .filter((item) => item.asset_type === 'image' && item.role === 'reference_image')
+            .map((item) => ({
+              key_image: item.url,
+              prompt: videoPrompt.trim(),
+              duration: videoSelection.nextDuration ? Number(videoSelection.nextDuration) : undefined,
+            }))
+          : undefined,
         mentions: videoMentions,
         attachments,
       });
@@ -1016,8 +1451,13 @@ export default function CreationPage({ projects = [] }) {
       return;
     }
 
-    if (!audioVoiceId) {
+    if (!selectedAudioVoice?.voiceId) {
       setNotice({ tone: 'error', message: '请先选择一个音色' });
+      return;
+    }
+
+    if (selectedAudioVoice.isCustom) {
+      setNotice({ tone: 'error', message: '自定义音色已保存，但当前尚未接通真实克隆配音，请切换系统音色后生成' });
       return;
     }
 
@@ -1025,9 +1465,12 @@ export default function CreationPage({ projects = [] }) {
       setSaving(true);
       const created = await apiGenerateCreationAudio({
         text: audioText.trim(),
-        voice_id: audioVoiceId,
+        model: (audioModel || currentAudioModel?.value) || undefined,
+        voice_id: selectedAudioVoice.voiceId,
         speed: Number(audioSpeed || 1),
         emotion: audioEmotion || undefined,
+        language_boost: selectedAudioVoice.languageBoost || undefined,
+        project_id: selectedProjectId || undefined,
       });
       setAudios((prev) => [created, ...prev]);
       await refreshCreativeAssetsOnly();
@@ -1256,6 +1699,33 @@ export default function CreationPage({ projects = [] }) {
     }
   }
 
+  async function handleExtractPreviewFrame(position) {
+    if (previewType !== 'video' || !previewItem) return;
+    if (!previewItem.assetId) {
+      setNotice({ tone: 'error', message: '当前视频缺少可提帧的资产信息' });
+      return;
+    }
+
+    const label = position === 'last' ? '尾帧' : '首帧';
+    try {
+      setPreviewBusy(true);
+      const extractedImage = await apiExtractCreationVideoFrame(previewItem, position);
+      const [nextImages] = await Promise.all([
+        apiGetCreationImages(),
+        refreshCreativeAssetsOnly(),
+      ]);
+      setImages(nextImages);
+      const previewTarget = nextImages.find((item) => item.id === extractedImage?.id) || extractedImage;
+      setActiveTab('image');
+      openPreview(previewTarget, 'image');
+      setNotice({ tone: 'success', message: `已提取${label}，已加入创作图片` });
+    } catch (error) {
+      setNotice({ tone: 'error', message: error?.message || `提取${label}失败` });
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   function handleTabChange(tab) {
     setActiveTab(tab);
     resetBatchState();
@@ -1263,10 +1733,10 @@ export default function CreationPage({ projects = [] }) {
 
   useEffect(() => {
     if (!currentImageModel) return;
-    if (!imageModel && currentImageModel.value) {
+    if ((!imageModel || !imageModels.some((model) => model.value === imageModel)) && currentImageModel.value) {
       setImageModel(currentImageModel.value);
     }
-  }, [currentImageModel, imageModel]);
+  }, [currentImageModel, imageModel, imageModels]);
 
   useEffect(() => {
     if (!currentImageModel) return;
@@ -1276,10 +1746,17 @@ export default function CreationPage({ projects = [] }) {
 
   useEffect(() => {
     if (!currentVideoModel) return;
-    if (!videoModel && currentVideoModel.value) {
+    if ((!videoModel || !videoModels.some((model) => model.value === videoModel)) && currentVideoModel.value) {
       setVideoModel(currentVideoModel.value);
     }
-  }, [currentVideoModel, videoModel]);
+  }, [currentVideoModel, videoModel, videoModels]);
+
+  useEffect(() => {
+    if (!currentAudioModel) return;
+    if ((!audioModel || !audioModels.some((model) => model.value === audioModel)) && currentAudioModel.value) {
+      setAudioModel(currentAudioModel.value);
+    }
+  }, [currentAudioModel, audioModel, audioModels]);
 
   useEffect(() => {
     if (!currentVideoModel) return;
@@ -1288,7 +1765,7 @@ export default function CreationPage({ projects = [] }) {
   }, [currentVideoModel, videoSelection]);
 
   useEffect(() => {
-    const sanitized = sanitizeVideoAssetPool(videoAssetPool, currentVideoCapabilities);
+    const sanitized = sanitizeVideoAssetPool(videoAssetPool, currentVideoCapabilities, videoSelection.nextGenerationMode || videoGenerationMode);
     if (!sanitized.changed) return;
     syncLegacyVideoBindings(sanitized.items);
     setVideoAssetPool(sanitized.items);
@@ -1298,23 +1775,23 @@ export default function CreationPage({ projects = [] }) {
         .filter(Boolean),
     );
     setVideoMentions((prev) => prev.filter((item) => validAssetIds.has(item.assetId || item.asset_id || '')));
-  }, [currentVideoCapabilities, videoAssetPool]);
+  }, [currentVideoCapabilities, videoAssetPool, videoSelection.nextGenerationMode, videoGenerationMode]);
 
   useEffect(() => {
-    const imageRoleValues = getSupportedVideoRoleValues('image', currentVideoCapabilities);
+    const imageRoleValues = getSupportedVideoRoleValues('image', currentVideoCapabilities, videoSelection.nextGenerationMode || videoGenerationMode);
     if (!imageRoleValues.includes('first_frame')) {
       setFirstFrame(null);
     }
     if (!imageRoleValues.includes('last_frame')) {
       setLastFrame(null);
     }
-    if (!getSupportedVideoRoleValues('video', currentVideoCapabilities).includes('reference_video')) {
+    if (!getSupportedVideoRoleValues('video', currentVideoCapabilities, videoSelection.nextGenerationMode || videoGenerationMode).includes('reference_video')) {
       setReferenceVideo(null);
     }
-    if (!getSupportedVideoRoleValues('audio', currentVideoCapabilities).includes('reference_audio')) {
+    if (!getSupportedVideoRoleValues('audio', currentVideoCapabilities, videoSelection.nextGenerationMode || videoGenerationMode).includes('reference_audio')) {
       setReferenceAudio(null);
     }
-  }, [currentVideoCapabilities]);
+  }, [currentVideoCapabilities, videoSelection.nextGenerationMode, videoGenerationMode]);
 
   return (
     <>
@@ -1469,6 +1946,9 @@ export default function CreationPage({ projects = [] }) {
                 videoRatioOptions={videoSelection.allowedRatios}
                 videoResolutionOptions={videoSelection.allowedResolutions}
                 videoDurationOptions={videoSelection.allowedDurations}
+                videoGenerationMode={videoSelection.nextGenerationMode || videoGenerationMode}
+                setVideoGenerationMode={setVideoGenerationMode}
+                videoGenerationModeOptions={videoGenerationModeOptions}
                 videoReferenceMode={videoSelection.nextReferenceMode || videoReferenceMode}
                 setVideoReferenceMode={setVideoReferenceMode}
                 videoReferenceModeOptions={videoReferenceModeOptions}
@@ -1483,6 +1963,7 @@ export default function CreationPage({ projects = [] }) {
                 onLocalVideoAssetUpload={handleLocalVideoAssetUpload}
                 onOpenPicker={openPicker}
                 videoQuotaSummary={videoQuotaSummary}
+                videoCapabilitySummary={videoCapabilitySummary}
                 onSubmit={handleCreateVideo}
                 saving={saving}
               />
@@ -1494,9 +1975,19 @@ export default function CreationPage({ projects = [] }) {
                 onActiveTabChange={handleTabChange}
                 audioText={audioText}
                 setAudioText={setAudioText}
-                audioVoiceId={audioVoiceId}
-                setAudioVoiceId={setAudioVoiceId}
-                voices={voices}
+                audioModel={audioModel}
+                setAudioModel={setAudioModel}
+                audioModels={audioModels}
+                selectedVoice={selectedAudioVoice}
+                voices={audioVoices}
+                customVoices={customAudioVoices}
+                voicesLoading={audioVoicesLoading}
+                onFetchVoices={fetchAudioVoices}
+                onSelectVoice={handleSelectAudioVoice}
+                onToggleVoiceFavorite={handleToggleAudioVoiceFavorite}
+                onCreateCustomVoice={handleCreateCustomAudioVoice}
+                onUpdateCustomVoice={handleUpdateCustomAudioVoice}
+                onRemoveCustomVoice={handleRemoveCustomAudioVoice}
                 audioSpeed={audioSpeed}
                 setAudioSpeed={setAudioSpeed}
                 audioEmotion={audioEmotion}
@@ -1531,6 +2022,8 @@ export default function CreationPage({ projects = [] }) {
         }}
         onCopyPrompt={previewType === 'image' || previewType === 'video' ? handleCopyPreviewPrompt : undefined}
         onDownload={previewType === 'image' || previewType === 'video' ? handlePreviewDownload : undefined}
+        onExtractFirstFrame={previewType === 'video' ? () => handleExtractPreviewFrame('first') : undefined}
+        onExtractLastFrame={previewType === 'video' ? () => handleExtractPreviewFrame('last') : undefined}
         onToggleFavorite={previewType === 'image' || previewType === 'video' ? handlePreviewFavorite : undefined}
         onDelete={previewType === 'image' || previewType === 'video' ? handlePreviewDelete : undefined}
       />

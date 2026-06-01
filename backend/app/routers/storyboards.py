@@ -44,7 +44,7 @@ from app.services.media_storage import (
 )
 from app.services.project_script_service import finalize_project_script, get_or_create_project_script
 from app.services.video_gen import video_gen_service
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import get_user_api_key, get_user_onelink_watermark_defaults
 from app.services.visual_styles import append_visual_styles, resolve_visual_style_text
 
 router = APIRouter()
@@ -856,6 +856,7 @@ async def generate_storyboard_video(
     if not key_data:
         raise HTTPException(status_code=400, detail="未配置 API Key")
 
+    _, default_video_watermark = await get_user_onelink_watermark_defaults(user.id, db)
     stored_gen_params = sb.gen_params or {}
     requested_model = req.model or await _get_default_video_model(user.id, db)
     model = await resolve_user_model(
@@ -889,6 +890,7 @@ async def generate_storyboard_video(
             category="video",
             capability_key="supports_watermark_toggle",
             requested_value=req.watermark,
+            default_value=default_video_watermark,
             stored_value=stored_gen_params.get("watermark"),
         )
     )
@@ -1058,6 +1060,7 @@ async def generate_storyboard_video(
             "duration": video_duration,
             "resolution": video_resolution,
             "ratio": ratio,
+            "watermark": watermark,
             "thumbnail_url": video_thumbnail_url,
             "source": "storyboard_video_preview",
             "prompt_raw": prompt,
@@ -1435,6 +1438,12 @@ class GenerateImageRequest(BaseModel):
     resolution: str | None = None
     reference_images: list[str] | None = None
     referenceImages: list[str] | None = None
+    count: int | None = None
+    image_count: int | None = None
+    imageCount: int | None = None
+
+    def resolved_count(self) -> int:
+        return self.image_count or self.imageCount or self.count or 1
 
 
 @router.post("/{storyboard_id}/generate-image", response_model=StoryboardResponse)
@@ -1479,7 +1488,7 @@ async def generate_storyboard_image(
         size=req.size,
         aspect_ratio=req.aspect_ratio or req.aspectRatio,
         resolution=req.resolution,
-        count=1,
+        count=req.resolved_count(),
         reference_images=reference_images,
     )
     reference_images = validated["reference_images"]
@@ -1494,6 +1503,7 @@ async def generate_storyboard_image(
             aspect_ratio=validated["aspect_ratio"],
             resolution=validated["resolution"],
             reference_images=reference_images,
+            n=validated["count"],
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"图片生成失败: {str(e)}")
@@ -1501,29 +1511,58 @@ async def generate_storyboard_image(
     if not urls:
         raise HTTPException(status_code=502, detail="图片生成未返回结果")
 
-    persisted_url = await persist_remote_file(
-        urls[0],
+    persisted_urls = await persist_many_if_external(
+        urls,
         f"storyboards/{project_id}",
         fallback_extension=".png",
     )
+    if not persisted_urls:
+        raise HTTPException(status_code=502, detail="图片生成未返回可保存结果")
 
-    sb.image_url = persisted_url
+    sb.image_url = persisted_urls[0]
     if request_reference_images:
         sb.reference_image_urls = reference_images or None
-
-    asset = Asset(
-        user_id=user.id,
-        project_id=UUID(project_id),
-        name=f"分镜 #{sb.shot_number}",
-        asset_type="image",
-        category="storyboard",
-        file_url=persisted_url,
-        prompt=enhanced_prompt,
-        model=model,
-        size=validated["size"],
-        reference_image_urls=reference_images or None,
-    )
-    db.add(asset)
+    stored_gen_params = _get_storyboard_gen_params(sb)
+    generated_images: list[dict] = []
+    for index, persisted_url in enumerate(persisted_urls, start=1):
+        asset = Asset(
+            user_id=user.id,
+            project_id=UUID(project_id),
+            name=f"分镜 #{sb.shot_number}" if len(persisted_urls) == 1 else f"分镜 #{sb.shot_number} {index}",
+            asset_type="image",
+            category="storyboard",
+            file_url=persisted_url,
+            prompt=enhanced_prompt,
+            model=model,
+            size=validated["size"],
+            reference_image_urls=reference_images or None,
+            metadata_json={
+                "source": "storyboard_generate_image",
+                "storyboard_id": str(sb.id),
+                "index": index,
+                "count": len(persisted_urls),
+                "ratio": validated["aspect_ratio"],
+                "resolution": validated["resolution"],
+            },
+        )
+        db.add(asset)
+        await db.flush()
+        generated_images.append(
+            {
+                "index": index,
+                "url": persisted_url,
+                "asset_id": str(asset.id),
+            }
+        )
+    sb.gen_params = {
+        **stored_gen_params,
+        "generated_images": generated_images,
+        "last_image_asset_id": generated_images[0]["asset_id"],
+        "last_image_count": len(generated_images),
+        "last_image_model": model,
+        "last_image_ratio": validated["aspect_ratio"],
+        "last_image_resolution": validated["resolution"],
+    }
 
     await db.commit()
     await db.refresh(sb)

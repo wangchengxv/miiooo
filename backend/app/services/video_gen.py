@@ -42,20 +42,132 @@ class VideoGenService:
             "Content-Type": "application/json",
         }
 
+    def _normalize_kling_model(self, model: str) -> str:
+        normalized = (model or "").strip().lower()
+        if normalized in {"video-kling-v3", "video-kling-v3-omni"}:
+            return normalized
+        if normalized in {"kling-v2-6", "kling-v1", "kling-v1-6", "kling-v3"}:
+            return "video-kling-v3"
+        if normalized in {"kling-video-o1", "kling-v3-omni"}:
+            return "video-kling-v3-omni"
+        return normalized
+
     def _is_vidu_model(self, model: str) -> bool:
-        return model.startswith("video-vidu")
+        normalized = str(model or "").strip().lower()
+        return normalized.startswith("video-vidu") or normalized.startswith("vidu")
 
     def _is_seedance_model(self, model: str) -> bool:
         return model.startswith("doubao-seedance")
 
     def _is_happyhorse_model(self, model: str) -> bool:
-        return model == "happyhorse-1.0-t2v"
+        return model in {
+            "happyhorse-1.0-t2v",
+            "happyhorse-1.0-i2v",
+            "happyhorse-1.0-r2v",
+        }
 
-    def _is_kling_text_model(self, model: str) -> bool:
-        return model == "video-kling-v3"
+    def _get_kling_route_config(
+        self,
+        model: str,
+        *,
+        image_count: int = 0,
+        has_reference_video: bool = False,
+        reference_mode: str | None = None,
+    ) -> dict[str, str] | None:
+        normalized_model = self._normalize_kling_model(model)
+        if normalized_model == "video-kling-v3-omni":
+            return {
+                "route": "omni-video",
+                "model_name": "video-kling-v3-omni",
+                "submit_path": "/kling/v1/videos/omni-video",
+                "query_path": "/kling/v1/videos/omni-video/{task_id}",
+                "default_mode": "pro",
+                "task_label": "Kling omni-video",
+            }
+        if normalized_model == "video-kling-v3":
+            normalized_reference_mode = str(reference_mode or "").strip()
+            if has_reference_video or normalized_reference_mode == "video_ref":
+                raise ValueError("video-kling-v3 不支持参考视频驱动；请改用 video-kling-v3-omni")
+            if image_count >= 2:
+                return {
+                    "route": "multi-image2video",
+                    "model_name": "video-kling-v3",
+                    "submit_path": "/kling/v1/videos/multi-image2video",
+                    "query_path": "/kling/v1/videos/multi-image2video/{task_id}",
+                    "default_mode": "std",
+                    "task_label": "Kling multi-image2video",
+                }
+            if image_count >= 1 or normalized_reference_mode == "first_frame":
+                return {
+                    "route": "image2video",
+                    "model_name": "video-kling-v3",
+                    "submit_path": "/kling/v1/videos/image2video",
+                    "query_path": "/kling/v1/videos/image2video/{task_id}",
+                    "default_mode": "std",
+                    "task_label": "Kling image2video",
+                }
+            return {
+                "route": "text2video",
+                "model_name": "video-kling-v3",
+                "submit_path": "/kling/v1/videos/text2video",
+                "query_path": "/kling/v1/videos/text2video/{task_id}",
+                "default_mode": "pro",
+                "task_label": "Kling text2video",
+            }
+        return None
 
-    def _is_kling_omni_model(self, model: str) -> bool:
-        return model == "video-kling-v3-omni"
+    def _is_kling_model(self, model: str) -> bool:
+        return self._get_kling_route_config(model) is not None
+
+    def _normalize_kling_mode(self, value: str | None, *, default: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized in {"std", "pro"}:
+            return normalized
+        return default
+
+    def _normalize_kling_duration(self, value: float | str | None, *, default: str = "5") -> str:
+        if value is None:
+            return default
+        if isinstance(value, (int, float)):
+            return str(int(value))
+        normalized = str(value).strip()
+        if not normalized or normalized == "auto":
+            return default
+        try:
+            return str(int(float(normalized)))
+        except ValueError:
+            return default
+
+    def _collect_kling_image_urls(
+        self,
+        *,
+        image_url: str | None = None,
+        first_frame_url: str | None = None,
+        last_frame_url: str | None = None,
+        attachments: list[dict] | None = None,
+    ) -> list[str]:
+        urls: list[str] = []
+        seen: set[str] = set()
+
+        def _push(url: str | None) -> None:
+            normalized = str(url or "").strip()
+            if not normalized or normalized in seen:
+                return
+            seen.add(normalized)
+            urls.append(normalized)
+
+        _push(image_url)
+        _push(first_frame_url)
+        _push(last_frame_url)
+        for attachment in attachments or []:
+            asset_type = str(
+                attachment.get("asset_type") or attachment.get("assetType") or ""
+            ).strip().lower()
+            if asset_type != "image":
+                continue
+            _push(attachment.get("url"))
+
+        return urls
 
     def _is_cos_signed_url(self, url: str) -> bool:
         if not url:
@@ -514,6 +626,65 @@ class VideoGenService:
         if not resolution:
             return "1080P"
         return resolution_map.get(resolution.lower(), resolution)
+
+    def _happyhorse_headers(self, api_key: str) -> dict[str, str]:
+        return {
+            **self._headers(api_key),
+            "X-DashScope-Async": "enable",
+        }
+
+    def _collect_happyhorse_reference_images(
+        self,
+        *,
+        first_frame_url: str | None = None,
+        attachments: list[dict] | None = None,
+    ) -> list[str]:
+        urls: list[str] = []
+        seen: set[str] = set()
+
+        def _push(url: str | None) -> None:
+            normalized = str(url or "").strip()
+            if not normalized or normalized in seen:
+                return
+            seen.add(normalized)
+            urls.append(normalized)
+
+        _push(first_frame_url)
+        for attachment in attachments or []:
+            asset_type = str(
+                attachment.get("asset_type") or attachment.get("assetType") or ""
+            ).strip().lower()
+            role = str(attachment.get("role") or "").strip().lower()
+            if asset_type != "image":
+                continue
+            if role and role not in {"first_frame", "reference_image"}:
+                continue
+            _push(attachment.get("url"))
+
+        return urls
+
+    async def _post_happyhorse_task(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        base_url: str,
+        api_key: str,
+        payload: dict,
+        model: str,
+    ) -> dict:
+        endpoint = "/happyhorse/v1/services/aigc/video-generation/video-synthesis"
+        try:
+            resp = await client.post(
+                f"{base_url.rstrip('/')}{endpoint}",
+                headers=self._happyhorse_headers(api_key),
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPStatusError as exc:
+            raise Exception(
+                f"{model} 请求失败: endpoint={endpoint}, message={exc.response.text}"
+            ) from exc
 
     async def _post_video_generation_task(
         self,
@@ -1062,28 +1233,31 @@ class VideoGenService:
 
             raise Exception(f"Seedance task timeout after {max_wait}s")
 
-    async def _poll_kling_omni_task(
+    async def _poll_kling_task(
         self,
         task_id: str,
         api_key: str,
         base_url: str,
+        *,
+        query_path: str,
+        task_label: str,
         max_wait: int | None = None,
         poll_interval: int | None = None,
     ) -> dict:
         max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
-        _log(f"Starting to poll Kling omni task: {task_id}")
+        _log(f"Starting to poll {task_label} task: {task_id}")
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
             while time.time() - start_time < max_wait:
                 resp = await client.get(
-                    f"{base_url.rstrip('/')}/kling/v1/videos/omni-video/{task_id}",
+                    f"{base_url.rstrip('/')}{query_path.format(task_id=task_id)}",
                     headers=self._headers(api_key),
                 )
                 resp.raise_for_status()
                 data = resp.json()
                 parsed = self._extract_video_task_payload(data)
                 status = parsed["status"]
-                _log(f"Kling omni task {task_id} status: {status}")
+                _log(f"{task_label} task {task_id} status: {status}")
 
                 if status in {"succeed", "succeeded", "success", "completed", "finished"} or (parsed["url"] and not status):
                     return {
@@ -1093,50 +1267,12 @@ class VideoGenService:
                     }
 
                 if status in {"failed", "error", "cancelled", "canceled"}:
-                    error_message = parsed["error"] or "Kling omni generation failed"
-                    raise Exception(f"Kling omni task failed: {error_message}")
+                    error_message = parsed["error"] or f"{task_label} generation failed"
+                    raise Exception(f"{task_label} task failed: {error_message}")
 
                 await asyncio.sleep(poll_interval)
 
-            raise Exception(f"Kling omni task timeout after {max_wait}s")
-
-    async def _poll_kling_text_task(
-        self,
-        task_id: str,
-        api_key: str,
-        base_url: str,
-        max_wait: int | None = None,
-        poll_interval: int | None = None,
-    ) -> dict:
-        max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
-        _log(f"Starting to poll Kling text2video task: {task_id}")
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            start_time = time.time()
-            while time.time() - start_time < max_wait:
-                resp = await client.get(
-                    f"{base_url.rstrip('/')}/kling/v1/videos/text2video/{task_id}",
-                    headers=self._headers(api_key),
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                parsed = self._extract_video_task_payload(data)
-                status = parsed["status"]
-                _log(f"Kling text2video task {task_id} status: {status}")
-
-                if status in {"succeed", "succeeded", "success", "completed", "finished"} or (parsed["url"] and not status):
-                    return {
-                        "url": parsed["url"] or "",
-                        "thumbnail_url": parsed["thumbnail_url"] or "",
-                        "duration": parsed["duration"],
-                    }
-
-                if status in {"failed", "error", "cancelled", "canceled"}:
-                    error_message = parsed["error"] or "Kling text2video generation failed"
-                    raise Exception(f"Kling text2video task failed: {error_message}")
-
-                await asyncio.sleep(poll_interval)
-
-            raise Exception(f"Kling text2video task timeout after {max_wait}s")
+            raise Exception(f"{task_label} task timeout after {max_wait}s")
 
     async def _poll_happyhorse_task(
         self,
@@ -1148,38 +1284,22 @@ class VideoGenService:
     ) -> dict:
         max_wait, poll_interval = self._resolve_polling_seconds(max_wait, poll_interval)
         _log(f"Starting to poll HappyHorse task: {task_id}")
-        endpoint_templates = [
-            "/v1/video/generations/{task_id}",
-            "/v1/videos/generations/{task_id}",
-            "/api/v1/tasks/{task_id}",
-            "/v1/tasks/{task_id}",
-        ]
+        endpoint = f"/happyhorse/v1/tasks/{task_id}"
         async with httpx.AsyncClient(timeout=180.0) as client:
             start_time = time.time()
-            resolved_template: str | None = None
             while time.time() - start_time < max_wait:
-                data = None
-                last_probe_error = None
-                for endpoint_template in ([resolved_template] if resolved_template else endpoint_templates):
-                    if not endpoint_template:
-                        continue
+                try:
                     resp = await client.get(
-                        f"{base_url.rstrip('/')}{endpoint_template.format(task_id=task_id)}",
+                        f"{base_url.rstrip('/')}{endpoint}",
                         headers=self._headers(api_key),
                     )
-                    if resp.status_code in {404, 405} and not resolved_template:
-                        last_probe_error = resp.text
-                        continue
                     resp.raise_for_status()
                     data = resp.json()
-                    resolved_template = endpoint_template
-                    break
-
-                if data is None:
+                except httpx.HTTPStatusError as exc:
                     raise Exception(
                         "HappyHorse 任务查询失败: "
-                        f"task_id={task_id}, message={last_probe_error or '未找到可用轮询接口'}"
-                    )
+                        f"task_id={task_id}, endpoint={endpoint}, message={exc.response.text}"
+                    ) from exc
 
                 parsed = self._extract_video_task_payload(data)
                 status = parsed["status"]
@@ -1219,11 +1339,15 @@ class VideoGenService:
         reference_video_url: str | None = None,
         reference_audio_url: str | None = None,
         ratio: str | None = None,
+        generation_mode: str | None = None,
         generate_mode: str | None = None,
         generate_audio: bool | None = None,
         watermark: bool | None = None,
+        audio_type: str | None = None,
         mentions: list[dict] | None = None,
         attachments: list[dict] | None = None,
+        subjects: list[dict] | None = None,
+        multiframe_segments: list[dict] | None = None,
         first_frame_asset_id: str | None = None,
         last_frame_asset_id: str | None = None,
         reference_video_asset_id: str | None = None,
@@ -1296,9 +1420,16 @@ class VideoGenService:
                 model=model,
                 duration=duration,
                 resolution=resolution,
+                ratio=ratio,
+                generation_mode=generation_mode,
                 seed=seed,
                 audio=audio,
+                audio_type=audio_type,
                 off_peak=off_peak,
+                watermark=watermark,
+                attachments=normalized_attachments,
+                subjects=subjects,
+                multiframe_segments=multiframe_segments,
             )
         elif self._is_seedance_model(model):
             return await self._generate_seedance(
@@ -1336,27 +1467,25 @@ class VideoGenService:
                 resolution=resolution,
                 ratio=ratio,
                 generate_mode=generate_mode,
+                first_frame_url=effective_first_frame_url,
+                attachments=normalized_attachments,
             )
-        elif self._is_kling_text_model(model):
-            return await self._generate_kling_text(
+        elif self._is_kling_model(model):
+            return await self._generate_kling(
                 prompt=prompt,
                 api_key=api_key,
                 base_url=base_url,
-                model=model,
-                duration=duration,
-                ratio=ratio,
-                generate_mode=generate_mode,
-                generate_audio=generate_audio,
-            )
-        elif self._is_kling_omni_model(model):
-            return await self._generate_kling_omni(
-                prompt=prompt,
-                api_key=api_key,
-                base_url=base_url,
+                image_url=effective_image_url,
+                first_frame_url=effective_first_frame_url,
+                last_frame_url=effective_last_frame_url,
                 model=model,
                 duration=duration,
                 ratio=ratio,
                 reference_video_url=normalized_reference_video_url,
+                reference_mode=normalized_reference_mode,
+                generate_mode=generate_mode,
+                generate_audio=generate_audio,
+                attachments=normalized_attachments,
             )
 
         resolved_image_url = effective_image_url or effective_first_frame_url
@@ -1414,49 +1543,199 @@ class VideoGenService:
         model: str = "video-viduq3-pro",
         duration: float | str = 5.0,
         resolution: str | None = None,
+        ratio: str | None = None,
+        generation_mode: str | None = None,
         seed: int | None = None,
         audio: bool = True,
+        audio_type: str | None = None,
         off_peak: bool = False,
+        watermark: bool | None = None,
+        attachments: list[dict] | None = None,
+        subjects: list[dict] | None = None,
+        multiframe_segments: list[dict] | None = None,
     ) -> dict:
-        start_frame_url = first_frame_url or image_url
-        if not start_frame_url:
-            raise ValueError("Vidu 生成需要至少一张首帧图片")
-
-        endpoint = "/vidu/ent/v2/img2video"
-        expected_image_count = 1
-        if last_frame_url:
-            endpoint = "/vidu/ent/v2/start-end2video"
-            expected_image_count = 2
         normalized_duration = self._normalize_vidu_duration(duration)
+        normalized_generation_mode = (generation_mode or "").strip() or None
+
+        if not normalized_generation_mode:
+            if first_frame_url and last_frame_url:
+                normalized_generation_mode = "start_end"
+            elif first_frame_url or image_url:
+                normalized_generation_mode = "first_frame"
+            else:
+                normalized_generation_mode = "text_to_video"
+
+        def _collect_reference_image_urls() -> list[str]:
+            urls: list[str] = []
+            seen: set[str] = set()
+
+            def _push(url: str | None) -> None:
+                normalized = str(url or "").strip()
+                if not normalized or normalized in seen:
+                    return
+                seen.add(normalized)
+                urls.append(normalized)
+
+            for attachment in attachments or []:
+                asset_type = str(
+                    attachment.get("asset_type") or attachment.get("assetType") or ""
+                ).strip().lower()
+                role = str(attachment.get("role") or "").strip().lower()
+                if asset_type != "image":
+                    continue
+                if role in {"reference_image", "first_frame", "last_frame", ""}:
+                    _push(attachment.get("url"))
+            return urls
 
         async with httpx.AsyncClient(timeout=180.0) as client:
-            images = await self._prepare_external_image_urls(
-                client,
-                start_frame_url,
-                last_frame_url,
-            )
-
-            if len(images) != expected_image_count:
-                raise ValueError(
-                    f"Vidu 图片参数不合法：当前模型需要 {expected_image_count} 张图片，实际得到 {len(images)} 张"
-                )
-
-            _log(f"Vidu request images: {[self._describe_external_image(image) for image in images]}")
-
-            vidu_payload: dict = {
+            endpoint = "/vidu/ent/v2/text2video"
+            vidu_payload: dict[str, object] = {
                 "model": model,
                 "prompt": prompt,
-                "images": images,
                 "duration": normalized_duration,
                 "seed": seed if seed is not None else 0,
-                "resolution": resolution or "1080p",
-                "audio": audio,
-                "off_peak": off_peak,
             }
+
+            if resolution:
+                vidu_payload["resolution"] = resolution.lower()
+            if ratio and normalized_generation_mode in {"text_to_video", "reference_subjects"}:
+                vidu_payload["aspect_ratio"] = ratio
+            if normalized_generation_mode in {
+                "text_to_video",
+                "first_frame",
+                "start_end",
+                "reference_subjects",
+            }:
+                vidu_payload["audio"] = audio
+                vidu_payload["off_peak"] = off_peak
+            if audio_type:
+                vidu_payload["audio_type"] = audio_type
+            if watermark is not None:
+                vidu_payload["watermark"] = watermark
+
+            if normalized_generation_mode == "text_to_video":
+                endpoint = "/vidu/ent/v2/text2video"
+            elif normalized_generation_mode in {"first_frame", "start_end"}:
+                start_frame_url = first_frame_url or image_url
+                if not start_frame_url:
+                    raise ValueError("Vidu 生成需要至少一张首帧图片")
+                endpoint = "/vidu/ent/v2/img2video"
+                expected_image_count = 1
+                if normalized_generation_mode == "start_end":
+                    endpoint = "/vidu/ent/v2/start-end2video"
+                    expected_image_count = 2
+                images = await self._prepare_external_image_urls(
+                    client,
+                    start_frame_url,
+                    last_frame_url,
+                )
+                if len(images) != expected_image_count:
+                    raise ValueError(
+                        f"Vidu 图片参数不合法：当前模式需要 {expected_image_count} 张图片，实际得到 {len(images)} 张"
+                    )
+                vidu_payload["images"] = images
+            elif normalized_generation_mode == "reference_subjects":
+                endpoint = "/vidu/ent/v2/reference2video"
+                if subjects:
+                    normalized_subjects: list[dict[str, object]] = []
+                    for subject in subjects:
+                        if not isinstance(subject, dict):
+                            continue
+                        subject_name = str(subject.get("name") or "").strip()
+                        if not subject_name:
+                            continue
+                        subject_images = await self._prepare_external_image_urls(
+                            client,
+                            *(subject.get("images") or []),
+                        )
+                        if not subject_images:
+                            continue
+                        normalized_subjects.append(
+                            {
+                                "name": subject_name,
+                                "images": subject_images[:3],
+                            }
+                        )
+                    if not normalized_subjects:
+                        raise ValueError("Vidu 参考主体模式至少需要 1 个有效主体")
+                    vidu_payload["subjects"] = normalized_subjects
+                else:
+                    reference_images = await self._prepare_external_image_urls(
+                        client,
+                        *_collect_reference_image_urls(),
+                    )
+                    if not reference_images:
+                        raise ValueError("Vidu 参考主体模式至少需要 1 张参考图")
+                    vidu_payload["images"] = reference_images[:7]
+            elif normalized_generation_mode == "multiframe":
+                endpoint = "/vidu/ent/v2/multiframe"
+                start_frame_url = first_frame_url or image_url
+                if not start_frame_url:
+                    raise ValueError("Vidu 智能多帧需要起始图")
+                start_image = await self._prepare_external_image_url(start_frame_url, client)
+                segment_inputs = [
+                    item for item in (multiframe_segments or []) if isinstance(item, dict)
+                ]
+                if not segment_inputs:
+                    segment_inputs = [
+                        {"key_image": url, "prompt": prompt, "duration": normalized_duration}
+                        for url in _collect_reference_image_urls()
+                    ]
+                if len(segment_inputs) < 2:
+                    raise ValueError("Vidu 智能多帧至少需要 2 个关键帧")
+
+                image_settings: list[dict[str, object]] = []
+                for segment in segment_inputs[:9]:
+                    key_image_url = (
+                        segment.get("key_image")
+                        or segment.get("keyImage")
+                        or segment.get("url")
+                    )
+                    prepared_key_image = await self._prepare_external_image_url(
+                        str(key_image_url or "").strip(),
+                        client,
+                    )
+                    image_settings.append(
+                        {
+                            "prompt": str(segment.get("prompt") or prompt or "").strip(),
+                            "key_image": prepared_key_image,
+                            "duration": self._normalize_vidu_duration(
+                                segment.get("duration") or normalized_duration
+                            ),
+                        }
+                    )
+                vidu_payload = {
+                    "model": model,
+                    "start_image": start_image,
+                    "image_settings": image_settings,
+                    "resolution": (resolution or "720p").lower(),
+                }
+                if watermark is not None:
+                    vidu_payload["watermark"] = watermark
+            else:
+                raise ValueError(f"未支持的 Vidu 生成模式: {normalized_generation_mode}")
 
             payload_for_log = {
                 **vidu_payload,
-                "images": [self._describe_external_image(image) for image in images],
+                "images": [
+                    self._describe_external_image(image)
+                    for image in (vidu_payload.get("images") or [])
+                ],
+                "start_image": self._describe_external_image(
+                    str(vidu_payload.get("start_image") or "")
+                )
+                if vidu_payload.get("start_image")
+                else None,
+                "image_settings": [
+                    {
+                        **item,
+                        "key_image": self._describe_external_image(
+                            str(item.get("key_image") or "")
+                        ),
+                    }
+                    for item in (vidu_payload.get("image_settings") or [])
+                    if isinstance(item, dict)
+                ],
             }
             _log(f"Vidu API payload: {payload_for_log}")
 
@@ -1470,8 +1749,11 @@ class VideoGenService:
                 data = resp.json()
             except httpx.HTTPStatusError as exc:
                 response_text = exc.response.text
+                image_count = len(vidu_payload.get("images") or [])
+                if not image_count and vidu_payload.get("start_image"):
+                    image_count = 1
                 raise Exception(
-                    f"Vidu 请求失败: endpoint={endpoint}, images_count={len(images)}, "
+                    f"Vidu 请求失败: endpoint={endpoint}, generation_mode={normalized_generation_mode}, images_count={image_count}, "
                     f"message={response_text}"
                 ) from exc
 
@@ -1553,8 +1835,9 @@ class VideoGenService:
             "generate_audio": True if generate_audio is None else generate_audio,
             "ratio": ratio or "16:9",
             "duration": normalized_duration,
-            "watermark": False if watermark is None else watermark,
         }
+        if watermark is not None:
+            payload["watermark"] = watermark
         if resolution:
             payload["resolution"] = resolution
         if generate_mode:
@@ -1605,27 +1888,58 @@ class VideoGenService:
         resolution: str | None = None,
         ratio: str | None = None,
         generate_mode: str | None = None,
+        first_frame_url: str | None = None,
+        attachments: list[dict] | None = None,
     ) -> dict:
         normalized_duration = self._normalize_happyhorse_duration(duration)
         normalized_resolution = self._normalize_happyhorse_resolution(resolution)
         normalized_ratio = ratio or "16:9"
-
         payload: dict = {
             "model": model,
-            "prompt": prompt,
-            "extra": {
-                "parameters": {
-                    "resolution": normalized_resolution,
-                    "ratio": normalized_ratio,
-                    "duration": normalized_duration,
-                }
+            "input": {
+                "prompt": prompt,
+            },
+            "parameters": {
+                "resolution": normalized_resolution,
             },
         }
+
+        if model == "happyhorse-1.0-t2v":
+            payload["parameters"]["ratio"] = normalized_ratio
+            payload["parameters"]["duration"] = normalized_duration
+        elif model == "happyhorse-1.0-i2v":
+            if not first_frame_url:
+                raise ValueError("HappyHorse 图生视频需要首帧图片")
+            payload["input"]["media"] = [
+                {
+                    "type": "first_frame",
+                    "url": first_frame_url,
+                }
+            ]
+            payload["parameters"]["duration"] = normalized_duration
+        elif model == "happyhorse-1.0-r2v":
+            reference_images = self._collect_happyhorse_reference_images(
+                attachments=attachments,
+            )
+            if not reference_images:
+                raise ValueError("HappyHorse 参考生视频至少需要 1 张参考图")
+            payload["input"]["media"] = [
+                {
+                    "type": "reference_image",
+                    "url": url,
+                }
+                for url in reference_images[:9]
+            ]
+            payload["parameters"]["ratio"] = normalized_ratio
+            payload["parameters"]["duration"] = normalized_duration
+        else:
+            raise ValueError(f"未支持的 HappyHorse 模型: {model}")
+
         if generate_mode:
-            payload["extra"]["parameters"]["generate_mode"] = generate_mode
+            payload["parameters"]["generate_mode"] = generate_mode
 
         async with httpx.AsyncClient(timeout=180.0) as client:
-            data = await self._post_video_generation_task(
+            data = await self._post_happyhorse_task(
                 client,
                 base_url=base_url,
                 api_key=api_key,
@@ -1654,95 +1968,86 @@ class VideoGenService:
                 "task_id": task_id,
             }
 
-    async def _generate_kling_omni(
+    async def _generate_kling(
         self,
         prompt: str,
         api_key: str,
         base_url: str,
-        model: str = "video-kling-v3-omni",
-        duration: float | str = 5.0,
-        ratio: str | None = None,
+        image_url: str | None = None,
+        first_frame_url: str | None = None,
+        last_frame_url: str | None = None,
         reference_video_url: str | None = None,
-    ) -> dict:
-        if not reference_video_url:
-            raise ValueError("Kling V3 Omni 需要提供参考视频")
-
-        normalized_duration = str(int(duration)) if isinstance(duration, (int, float)) else str(duration or "5")
-        payload: dict[str, str] = {
-            "model_name": model,
-            "video_url": reference_video_url,
-            "prompt": prompt,
-            "mode": "pro",
-            "duration": normalized_duration,
-            "callback_url": "",
-            "external_task_id": "",
-        }
-        if ratio:
-            payload["aspect_ratio"] = ratio
-
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            try:
-                resp = await client.post(
-                    f"{base_url.rstrip('/')}/kling/v1/videos/omni-video",
-                    headers=self._headers(api_key),
-                    json=payload,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-            except httpx.HTTPStatusError as exc:
-                raise Exception(
-                    f"Kling omni 请求失败: message={exc.response.text}"
-                ) from exc
-
-            parsed = self._extract_video_task_payload(data)
-            if parsed["url"]:
-                return {
-                    "url": parsed["url"],
-                    "duration": parsed["duration"] or duration,
-                    "thumbnail_url": parsed["thumbnail_url"] or "",
-                    "task_id": parsed["task_id"] or "",
-                }
-
-            task_id = parsed["task_id"]
-            if not task_id:
-                raise Exception(f"No task_id in Kling omni response: {data}")
-
-            result = await self._poll_kling_omni_task(task_id, api_key, base_url)
-            return {
-                "url": result.get("url", ""),
-                "duration": result.get("duration") or duration,
-                "thumbnail_url": result.get("thumbnail_url", ""),
-                "task_id": task_id,
-            }
-
-    async def _generate_kling_text(
-        self,
-        prompt: str,
-        api_key: str,
-        base_url: str,
+        attachments: list[dict] | None = None,
         model: str = "video-kling-v3",
         duration: float | str = 5.0,
         ratio: str | None = None,
+        reference_mode: str | None = None,
         generate_mode: str | None = None,
         generate_audio: bool | None = None,
     ) -> dict:
-        normalized_duration = str(int(duration)) if isinstance(duration, (int, float)) else str(duration or "5")
-        payload: dict[str, str] = {
-            "model_name": model,
+        image_urls = self._collect_kling_image_urls(
+            image_url=image_url,
+            first_frame_url=first_frame_url,
+            last_frame_url=last_frame_url,
+            attachments=attachments,
+        )
+        route_config = self._get_kling_route_config(
+            model,
+            image_count=len(image_urls),
+            has_reference_video=bool(reference_video_url),
+            reference_mode=reference_mode,
+        )
+        if not route_config:
+            raise ValueError(f"未识别的 Kling 模型: {model}")
+
+        route = route_config["route"]
+        normalized_duration = self._normalize_kling_duration(duration)
+        normalized_mode = self._normalize_kling_mode(
+            generate_mode,
+            default=route_config["default_mode"],
+        )
+        model_name = route_config["model_name"]
+        task_label = route_config["task_label"]
+        payload: dict[str, Any] = {
+            "model_name": model_name,
             "prompt": prompt,
-            "negative_prompt": "",
             "duration": normalized_duration,
-            "mode": (generate_mode or "pro").strip() or "pro",
-            "sound": "off" if generate_audio is False else "on",
-            "aspect_ratio": ratio or "16:9",
             "callback_url": "",
             "external_task_id": "",
         }
 
+        if route == "text2video":
+            payload["negative_prompt"] = ""
+            payload["mode"] = normalized_mode
+            payload["sound"] = "off" if generate_audio is False else "on"
+            if ratio:
+                payload["aspect_ratio"] = ratio
+        elif route == "image2video":
+            if not image_urls:
+                raise ValueError("Kling 图生视频需要至少 1 张参考图")
+            payload["image"] = image_urls[0]
+            payload["mode"] = normalized_mode
+            if ratio:
+                payload["aspect_ratio"] = ratio
+        elif route == "multi-image2video":
+            if len(image_urls) < 2:
+                raise ValueError("Kling 多图参考生视频需要至少 2 张参考图")
+            payload["image_list"] = [{"image": url} for url in image_urls[:4]]
+            payload["mode"] = normalized_mode
+            if ratio:
+                payload["aspect_ratio"] = ratio
+        elif route == "omni-video":
+            if not reference_video_url:
+                raise ValueError("Kling 视频 Omni 需要提供参考视频")
+            payload["video_url"] = reference_video_url
+            payload["mode"] = normalized_mode
+        else:
+            raise ValueError(f"未支持的 Kling 路由类型: {route}")
+
         async with httpx.AsyncClient(timeout=180.0) as client:
             try:
                 resp = await client.post(
-                    f"{base_url.rstrip('/')}/kling/v1/videos/text2video",
+                    f"{base_url.rstrip('/')}{route_config['submit_path']}",
                     headers=self._headers(api_key),
                     json=payload,
                 )
@@ -1750,7 +2055,7 @@ class VideoGenService:
                 data = resp.json()
             except httpx.HTTPStatusError as exc:
                 raise Exception(
-                    f"Kling text2video 请求失败: message={exc.response.text}"
+                    f"{task_label} 请求失败: message={exc.response.text}"
                 ) from exc
 
             parsed = self._extract_video_task_payload(data)
@@ -1764,9 +2069,15 @@ class VideoGenService:
 
             task_id = parsed["task_id"]
             if not task_id:
-                raise Exception(f"No task_id in Kling text2video response: {data}")
+                raise Exception(f"No task_id in {task_label} response: {data}")
 
-            result = await self._poll_kling_text_task(task_id, api_key, base_url)
+            result = await self._poll_kling_task(
+                task_id,
+                api_key,
+                base_url,
+                query_path=route_config["query_path"],
+                task_label=task_label,
+            )
             return {
                 "url": result.get("url", ""),
                 "duration": result.get("duration") or duration,

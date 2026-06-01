@@ -18,6 +18,8 @@ class ApiProvider(Base):
     base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    default_image_watermark: Mapped[bool] = mapped_column(Boolean, default=False)
+    default_video_watermark: Mapped[bool] = mapped_column(Boolean, default=False)
     is_connected: Mapped[bool] = mapped_column(Boolean, default=False)
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

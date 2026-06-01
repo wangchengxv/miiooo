@@ -11,9 +11,10 @@ from app.models.user import User
 from app.models.project import Project
 from app.models.audio_clip import AudioClip
 from app.models.asset import Asset
+from app.schemas.tts import TTSAdvancedOptionsMixin, build_tts_provider_options
 from app.services.media_storage import get_media_fallback_extension, persist_if_external
 from app.services.tts import tts_service
-from app.services.user_api_key import get_user_api_key
+from app.services.user_api_key import get_user_model_provider_credentials
 
 router = APIRouter()
 
@@ -31,12 +32,13 @@ class AudioClipResponse(BaseModel):
     created_at: str
 
 
-class GenerateAudioRequest(BaseModel):
+class GenerateAudioRequest(TTSAdvancedOptionsMixin):
     text: str
     voice_id: str = "zh-CN-XiaoxiaoNeural"
     storyboard_id: str | None = None
     speed: float = 1.0
     emotion: str | None = None
+    model: str | None = None
 
 
 @router.get("", response_model=list[AudioClipResponse])
@@ -75,14 +77,36 @@ async def generate_audio(
     if not result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    key_data = await get_user_api_key(user.id, db)
+    key_data = await get_user_model_provider_credentials(
+        user.id,
+        db,
+        category="voice",
+        requested_model=req.model,
+    )
     if not key_data:
-        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
+        detail = "当前没有可用的配音模型，请先在 API 配置中启用一个 voice 模型"
+        if req.model:
+            detail = f"未找到可用的配音模型 {req.model}，请先在 API 配置中启用"
+        raise HTTPException(status_code=400, detail=detail)
 
-    api_key, base_url = key_data
+    api_key, base_url, provider_type, model_id = key_data
 
     try:
-        tts_result = await tts_service.generate(text=req.text, api_key=api_key, base_url=base_url, voice=req.voice_id, speed=req.speed)
+        tts_result = await tts_service.generate(
+            text=req.text,
+            api_key=api_key,
+            base_url=base_url,
+            voice=req.voice_id,
+            speed=req.speed,
+            model=model_id,
+            provider_type=provider_type,
+            provider_options=build_tts_provider_options(
+                req,
+                default_voice_id=req.voice_id,
+                default_speed=req.speed,
+                default_emotion=req.emotion,
+            ),
+        )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"配音生成失败: {str(e)}")
 
@@ -127,9 +151,18 @@ async def generate_audio(
             "clip_id": str(clip.id),
             "storyboard_id": req.storyboard_id,
             "duration": tts_result["duration"],
+            "model": model_id,
+            "provider_type": provider_type,
             "voice_id": req.voice_id,
             "speed": req.speed,
             "emotion": req.emotion,
+            "tts_metadata": tts_result.get("metadata"),
+            "tts_request_options": build_tts_provider_options(
+                req,
+                default_voice_id=req.voice_id,
+                default_speed=req.speed,
+                default_emotion=req.emotion,
+            ),
         },
     )
     db.add(asset)

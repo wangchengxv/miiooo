@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any
 from uuid import UUID
 
@@ -52,6 +53,23 @@ PROJECT_SCRIPT_SPLIT_SYSTEM_PROMPT = """你是一位专业的剧集策划与拆�
 
 SCRIPT_HISTORY_KIND = "script_content"
 EPISODE_SNAPSHOT_KIND = "episode_snapshot"
+CHINESE_EPISODE_DIGITS = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+EPISODE_HEADING_RE = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s*)?(?:【|《|\[|\()?\s*第\s*([0-9]+|[零一二两三四五六七八九十]+)\s*集(?:[：:：\-—]\s*(.*))?\s*(?:】|》|\]|\))?\s*$"
+)
 
 
 def _clean_json_content(content: str) -> str:
@@ -62,6 +80,71 @@ def _clean_json_content(content: str) -> str:
             cleaned = cleaned[:-3]
         cleaned = cleaned.strip()
     return cleaned
+
+
+def _parse_episode_number(raw_value: str | None) -> int | None:
+    if not raw_value:
+        return None
+    raw_value = raw_value.strip()
+    if not raw_value:
+        return None
+    if raw_value.isdigit():
+        return int(raw_value)
+
+    if raw_value == "十":
+        return 10
+    if raw_value.startswith("十"):
+        tail = CHINESE_EPISODE_DIGITS.get(raw_value[1:], 0)
+        return 10 + tail
+    if raw_value.endswith("十"):
+        head = CHINESE_EPISODE_DIGITS.get(raw_value[0], 1)
+        return head * 10
+    if "十" in raw_value:
+        head_raw, tail_raw = raw_value.split("十", 1)
+        head = CHINESE_EPISODE_DIGITS.get(head_raw, 1)
+        tail = CHINESE_EPISODE_DIGITS.get(tail_raw, 0)
+        return head * 10 + tail
+    return CHINESE_EPISODE_DIGITS.get(raw_value)
+
+
+def _extract_rule_based_split_items(script_content: str) -> list[ProjectScriptSplitPreviewItem]:
+    lines = script_content.splitlines()
+    boundaries: list[tuple[int, int, str, str | None]] = []
+
+    for index, raw_line in enumerate(lines):
+        matched = EPISODE_HEADING_RE.match(raw_line.strip())
+        if not matched:
+            continue
+        episode_number = _parse_episode_number(matched.group(1))
+        if not episode_number:
+            continue
+        subtitle = (matched.group(2) or "").strip() or None
+        title = f"第{episode_number}集"
+        if subtitle:
+            title = f"{title}：{subtitle}"
+        boundaries.append((index, episode_number, title, subtitle))
+
+    if not boundaries:
+        return []
+
+    preview_items: list[ProjectScriptSplitPreviewItem] = []
+    for index, (start_line, episode_number, title, _) in enumerate(boundaries):
+        end_line = boundaries[index + 1][0] if index + 1 < len(boundaries) else len(lines)
+        content_lines = lines[start_line:end_line]
+        episode_content = "\n".join(content_lines).strip()
+        if not episode_content:
+            continue
+        preview_items.append(
+            ProjectScriptSplitPreviewItem(
+                episode_number=episode_number,
+                title=title,
+                summary=None,
+                content=episode_content,
+            )
+        )
+
+    preview_items.sort(key=lambda item: item.episode_number)
+    return preview_items
 
 
 def _serialize_episode_snapshot_item(
@@ -224,11 +307,27 @@ async def split_project_script_preview(
     project_script: ProjectScript,
     episode_count: int | None,
     model: str | None,
+    split_mode: str,
     db: AsyncSession,
-) -> list[ProjectScriptSplitPreviewItem]:
+) -> tuple[list[ProjectScriptSplitPreviewItem], str]:
     script_content = (project_script.content or project_script.parsed_content or "").strip()
     if not script_content:
         raise HTTPException(status_code=400, detail="主剧本为空，请先上传、编辑或与模型对话")
+
+    if split_mode != "ai_only":
+        rule_items = _extract_rule_based_split_items(script_content)
+        if rule_items:
+            project_script.status = "split_ready"
+            await append_project_script_message(
+                project_script.id,
+                "assistant",
+                f"已按显式分集标题识别出 {len(rule_items)} 集拆分预览，可继续逐集确认后再覆盖正式分集。",
+                "split_summary",
+                db,
+            )
+            await db.commit()
+            await db.refresh(project_script)
+            return rule_items, "rule"
 
     key_data = await get_user_api_key(project.user_id, db)
     if not key_data:
@@ -290,7 +389,7 @@ async def split_project_script_preview(
     )
     await db.commit()
     await db.refresh(project_script)
-    return preview_items
+    return preview_items, "ai"
 
 
 async def apply_split_to_episodes(
@@ -372,8 +471,9 @@ async def finalize_project_script(
     project_script: ProjectScript,
     episode_count: int | None,
     model: str | None,
+    split_mode: str,
     db: AsyncSession,
-) -> tuple[list[ProjectScriptSplitPreviewItem], int, int, int | None, ProjectScriptHistory | None]:
+) -> tuple[list[ProjectScriptSplitPreviewItem], int, int, int | None, ProjectScriptHistory | None, str]:
     script_content = (project_script.content or project_script.parsed_content or "").strip()
     if not script_content:
         raise HTTPException(status_code=400, detail="主剧本为空，请先上传、编辑或与模型对话")
@@ -396,11 +496,12 @@ async def finalize_project_script(
         source_detail=f"定稿覆盖前备份 {len(existing_episodes)} 个正式分集" if existing_episodes else None,
     )
 
-    preview_items = await split_project_script_preview(
+    preview_items, split_source = await split_project_script_preview(
         project=project,
         project_script=project_script,
         episode_count=episode_count,
         model=model,
+        split_mode=split_mode,
         db=db,
     )
     replaced_count, created_count, selected_episode_number = await apply_split_to_episodes(
@@ -418,7 +519,202 @@ async def finalize_project_script(
     )
     await db.commit()
     await db.refresh(project_script)
-    return preview_items, replaced_count, created_count, selected_episode_number, backup_history
+    return preview_items, replaced_count, created_count, selected_episode_number, backup_history, split_source
+
+
+async def _persist_episode_subjects(
+    *,
+    project_id: UUID,
+    episode: Episode,
+    extracted: dict[str, Any],
+    db: AsyncSession,
+) -> int:
+    created_count = 0
+    for char in extracted.get("characters", []):
+        db.add(
+            Subject(
+                project_id=project_id,
+                episode_id=episode.id,
+                type="character",
+                name=char["name"],
+                role=char.get("role"),
+                description=char.get("description"),
+                appearance=char.get("appearance"),
+                personality=char.get("personality"),
+            )
+        )
+        created_count += 1
+
+    for scene in extracted.get("scenes", []):
+        db.add(
+            Subject(
+                project_id=project_id,
+                episode_id=episode.id,
+                type="scene",
+                name=scene["name"],
+                description=scene.get("description"),
+                time_setting=scene.get("time"),
+                atmosphere=scene.get("atmosphere"),
+            )
+        )
+        created_count += 1
+
+    for prop in extracted.get("props", []):
+        db.add(
+            Subject(
+                project_id=project_id,
+                episode_id=episode.id,
+                type="prop",
+                name=prop["name"],
+                description=prop.get("description"),
+            )
+        )
+        created_count += 1
+
+    episode.status = "extracted"
+    await db.flush()
+    return created_count
+
+
+async def extract_subjects_for_episodes(
+    *,
+    project: Project,
+    episodes: list[Episode],
+    model: str | None,
+    db: AsyncSession,
+) -> tuple[int, int, int, list[int]]:
+    target_episodes = [episode for episode in episodes if (episode.content or "").strip()]
+    if not target_episodes:
+        return 0, 0, 0, []
+
+    key_data = await get_user_api_key(project.user_id, db)
+    if not key_data:
+        raise HTTPException(status_code=400, detail="未配置 API Key，请先在设置中配置")
+
+    api_key, base_url = key_data
+    extracted_episode_count = 0
+    subject_created_count = 0
+    failed_episode_numbers: list[int] = []
+
+    for episode in target_episodes:
+        try:
+            extracted = await extract_subjects(
+                episode.content or "",
+                api_key=api_key,
+                base_url=base_url,
+                model=model,
+            )
+            created_count = await _persist_episode_subjects(
+                project_id=project.id,
+                episode=episode,
+                extracted=extracted,
+                db=db,
+            )
+            extracted_episode_count += 1
+            subject_created_count += created_count
+        except Exception:
+            failed_episode_numbers.append(episode.episode_number)
+
+    await db.commit()
+    return extracted_episode_count, subject_created_count, 0, failed_episode_numbers
+
+
+async def finalize_project_script_and_extract_subjects(
+    project: Project,
+    project_script: ProjectScript,
+    episode_count: int | None,
+    model: str | None,
+    split_mode: str,
+    auto_extract_subjects: bool,
+    db: AsyncSession,
+) -> tuple[
+    list[ProjectScriptSplitPreviewItem],
+    int,
+    int,
+    int | None,
+    ProjectScriptHistory | None,
+    str,
+    int,
+    int,
+    int,
+    list[int],
+]:
+    (
+        preview_items,
+        replaced_count,
+        created_count,
+        selected_episode_number,
+        backup_history,
+        split_source,
+    ) = await finalize_project_script(
+        project=project,
+        project_script=project_script,
+        episode_count=episode_count,
+        model=model,
+        split_mode=split_mode,
+        db=db,
+    )
+
+    if not auto_extract_subjects:
+        return (
+            preview_items,
+            replaced_count,
+            created_count,
+            selected_episode_number,
+            backup_history,
+            split_source,
+            0,
+            0,
+            0,
+            [],
+        )
+
+    episode_result = await db.execute(
+        select(Episode)
+        .where(Episode.project_id == project.id)
+        .order_by(Episode.episode_number)
+    )
+    episodes = episode_result.scalars().all()
+    (
+        extracted_episode_count,
+        subject_created_count,
+        subject_updated_count,
+        failed_episode_numbers,
+    ) = await extract_subjects_for_episodes(
+        project=project,
+        episodes=episodes,
+        model=model,
+        db=db,
+    )
+
+    await append_project_script_message(
+        project_script.id,
+        "assistant",
+        (
+            f"已对 {extracted_episode_count} 个分集完成主体提取，新增 {subject_created_count} 个主体。"
+            + (
+                f" 以下集数提取失败：{', '.join(str(item) for item in failed_episode_numbers)}。"
+                if failed_episode_numbers
+                else ""
+            )
+        ),
+        "split_summary",
+        db,
+    )
+    await db.commit()
+    await db.refresh(project_script)
+    return (
+        preview_items,
+        replaced_count,
+        created_count,
+        selected_episode_number,
+        backup_history,
+        split_source,
+        extracted_episode_count,
+        subject_created_count,
+        subject_updated_count,
+        failed_episode_numbers,
+    )
 
 
 async def extract_global_subjects_from_script(
